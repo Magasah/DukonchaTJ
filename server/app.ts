@@ -15,6 +15,7 @@ import {
   adminReply, adminTicket, adminTickets, allBanners, closeTicket, getApp, liveBanners, myTicket, saveApp, saveBanner, saveMedia,
   searchUsers, setBlocked, setNote, userMessage, userProfile, type AppSettings,
 } from './features.ts';
+import { adminCatalog, archiveProduct, previewPrice, saveCategory, saveProduct, shop, shopProduct } from './catalog.ts';
 
 declare module 'express-serve-static-core' { interface Request { userId: string; isAdmin: boolean } }
 
@@ -142,6 +143,8 @@ export function createApp(db: Db, config: Config, notifier: Notifier, extra?: (a
     if (!q) throw new AppError(400, 'units');
     res.json({ price: q.price, version: q.version });
   }));
+  app.get('/api/shop', route(async (_req, res) => { res.json(await shop(db)); }));
+  app.get('/api/shop/products/:id', route(async (req, res) => { res.json(await shopProduct(db, Number(param(req, 'id')) || 0)); }));
   app.post('/api/banners/:id/click', route(async (req, res) => {
     await db.query('UPDATE banners SET clicks=clicks+1 WHERE id=$1', [Number(param(req, 'id')) || 0]);
     res.json({ ok: true });
@@ -215,8 +218,9 @@ export function createApp(db: Db, config: Config, notifier: Notifier, extra?: (a
       db.query(`SELECT t.id, t.amount, t.fee, t.pay_amount, t.method_name, t.status, t.reason, t.submitted_at, t.created_at, t.user_id, u.username, u.first_name
                 FROM topups t JOIN users u ON u.id=t.user_id WHERE t.status IN ('pending','approved','rejected')
                 ORDER BY (t.status='pending') DESC, COALESCE(t.submitted_at, t.created_at) DESC LIMIT 60`),
-      db.query(`SELECT o.id, o.kind, o.units, o.recipient, o.title, o.price, o.cost, o.profit, o.status, o.cancel_reason, o.created_at, o.user_id, u.username, u.first_name
-                FROM orders o JOIN users u ON u.id=o.user_id ORDER BY (o.status IN ('paid','processing')) DESC, o.id DESC LIMIT 80`),
+      db.query(`SELECT o.id, o.kind, o.units, o.recipient, o.title, o.price, o.cost, o.profit, o.status, o.cancel_reason, o.delivery, o.created_at, o.user_id, u.username, u.first_name,
+                  c.icon, c.delivery AS delivery_mode, c.input_label
+                FROM orders o JOIN users u ON u.id=o.user_id LEFT JOIN categories c ON c.id=o.category_id ORDER BY (o.status IN ('paid','processing')) DESC, o.id DESC LIMIT 80`),
       db.query(`SELECT
                   (SELECT COUNT(*)::int FROM users) AS users,
                   (SELECT COUNT(*)::int FROM users WHERE created_at > now() - interval '1 day') AS users_day,
@@ -239,9 +243,10 @@ export function createApp(db: Db, config: Config, notifier: Notifier, extra?: (a
     res.json(result);
   }));
   app.post('/api/admin/orders/:id/status', route(async (req, res) => {
-    const { status, reason } = req.body ?? {};
+    const { status, reason, delivery } = req.body ?? {};
     if (!['processing', 'done', 'cancelled'].includes(status)) throw new AppError(400, 'invalid');
-    const result = await setOrderStatus(db, Number(param(req, 'id')) || 0, req.userId, status, typeof reason === 'string' ? reason.trim() : '');
+    const result = await setOrderStatus(db, Number(param(req, 'id')) || 0, req.userId, status, typeof reason === 'string' ? reason.trim() : '',
+      typeof delivery === 'string' ? delivery.trim() : '');
     if (result.changed) safe(notifier.orderUpdated(Number(param(req, 'id'))));
     res.json(result);
   }));
@@ -278,6 +283,13 @@ export function createApp(db: Db, config: Config, notifier: Notifier, extra?: (a
       [param(req, 'id'), name, logo, details, recipient, link, note, b.status, b.position, b.fee_bps, b.min_amount, pausedText]);
     res.json(await methods(db, false));
   }));
+
+  app.get('/api/admin/catalog', route(async (_req, res) => { res.json(await adminCatalog(db)); }));
+  app.put('/api/admin/categories/:id', route(async (req, res) => { res.json(await saveCategory(db, param(req, 'id'), req.body ?? {})); }));
+  app.post('/api/admin/products/preview', route(async (req, res) => { res.json(await previewPrice(db, req.body ?? {})); }));
+  app.post('/api/admin/products', route(async (req, res) => { res.json(await saveProduct(db, null, req.body ?? {})); }));
+  app.put('/api/admin/products/:id', route(async (req, res) => { res.json(await saveProduct(db, Number(param(req, 'id')) || -1, req.body ?? {})); }));
+  app.post('/api/admin/products/:id/archive', route(async (req, res) => { res.json(await archiveProduct(db, Number(param(req, 'id')) || 0)); }));
 
   app.get('/api/admin/app', route(async (_req, res) => { res.json(await getApp(db)); }));
   app.put('/api/admin/app', route(async (req, res) => { const value = await saveApp(db, req.body); appCache = null; res.json(value); }));

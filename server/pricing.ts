@@ -115,3 +115,34 @@ export function catalog(p: Pricing) {
     support: p.support,
   };
 }
+
+/* ---------- товары каталога (CPM2, голда, Robux, TikTok, NFT…) ---------- */
+export type ProductCost = { cost_kop: number | null; cost_dirams: number | null; markup_bps: number | null; price_fixed: number | null };
+export type ProductPrice = { cost: number; price: number; floor: number; bankFee: number; profit: number; fixedTooLow: boolean };
+
+/** Цена из себестоимости (дирамы) и наценки: та же формула, что у Stars/Steam, всё вверх. */
+function priceFor(p: Pricing, cost: bigint, markupBps: number): bigint {
+  let margin = ceilDiv(cost * BigInt(markupBps), 10_000n);
+  if (margin < BigInt(p.minProfit)) margin = BigInt(p.minProfit);
+  const price = ceilDiv((cost + margin) * 10_000n, BigInt(10_000 - p.bankFeeBps));
+  return ceilDiv(price, BigInt(p.roundTo)) * BigInt(p.roundTo);
+}
+
+/**
+ * Цена товара. Без закупки — null (товар нельзя продавать).
+ * Своя цена админа используется, только если она не ниже минимальной (закупка + комиссии + мин. прибыль).
+ */
+export function productPrice(p: Pricing, item: ProductCost, categoryMarkupBps: number): ProductPrice | null {
+  const cost = item.cost_dirams !== null ? BigInt(item.cost_dirams)
+    : item.cost_kop !== null ? ceilDiv(BigInt(item.cost_kop) * BigInt(p.rateMicro) * BigInt(10_000 + p.buyFeeBps), 1_000_000n * 10_000n)
+    : null;
+  if (cost === null || cost <= 0n) return null;
+  const floor = priceFor(p, cost, 0);
+  const auto = priceFor(p, cost, item.markup_bps ?? categoryMarkupBps);
+  const fixedTooLow = item.price_fixed !== null && BigInt(item.price_fixed) < floor;
+  const price = item.price_fixed !== null ? (fixedTooLow ? floor : BigInt(item.price_fixed)) : auto;
+  const bankFee = ceilDiv(price * BigInt(p.bankFeeBps), 10_000n);
+  const profit = price - cost - bankFee;
+  if (profit < BigInt(p.minProfit)) throw new Error('pricing invariant broken');
+  return { cost: Number(cost), price: Number(price), floor: Number(floor), bankFee: Number(bankFee), profit: Number(profit), fixedTooLow };
+}

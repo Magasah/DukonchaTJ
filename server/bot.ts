@@ -20,7 +20,7 @@ const cancelReasons: Record<string, string> = {
   other: 'Отменено продавцом',
 };
 const statusText: Record<string, string> = { paid: '🟡 Оплачен, ждёт', processing: '🔵 В работе', done: '✅ Выполнен', cancelled: '❌ Отменён' };
-const kindIcon: Record<string, string> = { stars: '⭐️', premium: '💎', steam: '🎮' };
+const kindIcon: Record<string, string> = { stars: '⭐️', premium: '💎', steam: '🎮', product: '🛍' };
 
 export type BotHandle = { notifier: Notifier; mount(app: Express): void; start(): Promise<void>; stop(): Promise<void> };
 
@@ -54,19 +54,27 @@ export function createBot(db: Db, config: Config): BotHandle {
   }
 
   async function orderCard(id: number) {
-    const o = (await db.query(`SELECT o.*, u.first_name, u.username FROM orders o JOIN users u ON u.id=o.user_id WHERE o.id=$1`, [id])).rows[0];
+    const o = (await db.query(`SELECT o.*, u.first_name, u.username, c.input_label, c.input_type, c.delivery AS delivery_mode
+      FROM orders o JOIN users u ON u.id=o.user_id LEFT JOIN categories c ON c.id=o.category_id WHERE o.id=$1`, [id])).rows[0];
     if (!o) return null;
-    const recipient = o.kind === 'steam' ? `Логин Steam: <code>${esc(o.recipient)}</code>` : `Получатель: <code>@${esc(o.recipient)}</code>`;
+    const recipient = o.kind === 'steam' ? `Логин Steam: <code>${esc(o.recipient)}</code>`
+      : o.kind === 'product' ? (o.input_type === 'none' ? 'Выдача: <b>код</b> — ответьте реплаем на это сообщение кодом' : `${esc(o.input_label || 'Получатель')}: <code>${o.input_type === 'tg_username' ? '@' : ''}${esc(o.recipient)}</code>`)
+      : `Получатель: <code>@${esc(o.recipient)}</code>`;
     const text = [
       `${kindIcon[o.kind]} <b>Заказ №${o.id}</b> · ${statusText[o.status]}`, '',
       `<b>${esc(o.title)}</b>`, recipient,
       `Оплачено: <b>${tjs(o.price)}</b> · закупка ${tjs(o.cost)} · прибыль ${tjs(o.profit)}`,
       `Покупатель: ${who(o)}`,
       o.cancel_reason ? `Причина: ${esc(o.cancel_reason)}` : '',
+      o.delivery ? `Выдано: <tg-spoiler>${esc(o.delivery)}</tg-spoiler>` : '',
+      o.delivery_mode === 'code' && ['paid', 'processing'].includes(o.status) ? '\n<i>Чтобы выдать код, ответьте на это сообщение текстом кода.</i>' : '',
     ].filter(Boolean).join('\n');
     const keyboard = new InlineKeyboard();
     if (o.status === 'paid') keyboard.text('🔵 Взял в работу', `op:${o.id}`).row();
-    if (['paid', 'processing'].includes(o.status)) keyboard.text('✅ Выполнен', `od:${o.id}`).text('❌ Отменить', `oc:${o.id}`);
+    if (['paid', 'processing'].includes(o.status)) {
+      if (o.delivery_mode !== 'code') keyboard.text('✅ Выполнен', `od:${o.id}`);
+      keyboard.text('❌ Отменить', `oc:${o.id}`);
+    }
     return { o, text, keyboard: ['paid', 'processing'].includes(o.status) ? keyboard : undefined };
   }
 
@@ -151,7 +159,7 @@ export function createBot(db: Db, config: Config): BotHandle {
       await refreshAdminCards('order', String(id), card);
       const o = card.o;
       if (o.status === 'processing') await tellUser(o.user_id, `🔵 Заказ №${o.id} взят в работу\n${esc(o.title)}`, `order/${o.id}`);
-      if (o.status === 'done') await tellUser(o.user_id, `✅ Заказ №${o.id} выполнен!\n${esc(o.title)}\n\nСпасибо за покупку 🙌`, `order/${o.id}`);
+      if (o.status === 'done') await tellUser(o.user_id, `✅ Заказ №${o.id} выполнен!\n${esc(o.title)}${o.delivery ? `\n\nВаш код / данные:\n<code>${esc(o.delivery)}</code>` : ''}\n\nСпасибо за покупку 🙌`, `order/${o.id}`);
       if (o.status === 'cancelled') await tellUser(o.user_id, `❌ Заказ №${o.id} отменён: ${esc(o.cancel_reason)}\n${tjs(o.price)} вернулись на баланс.`, `order/${o.id}`);
     },
   };
@@ -172,8 +180,17 @@ export function createBot(db: Db, config: Config): BotHandle {
   bot.on('message:text', async (ctx, next) => {
     const replyTo = ctx.message.reply_to_message?.message_id;
     if (!replyTo || !isAdmin(ctx)) return next();
-    const row = (await db.query("SELECT entity_id FROM admin_messages WHERE entity='ticket' AND chat_id=$1 AND message_id=$2", [ctx.chat.id, replyTo])).rows[0];
+    const row = (await db.query("SELECT entity, entity_id FROM admin_messages WHERE entity IN ('ticket','order') AND chat_id=$1 AND message_id=$2", [ctx.chat.id, replyTo])).rows[0];
     if (!row) return next();
+    if (row.entity === 'order') {
+      // Реплай на заказ = выдать код/данные и закрыть заказ.
+      try {
+        const r = await setOrderStatus(db, Number(row.entity_id), String(ctx.from.id), 'done', '', ctx.message.text);
+        await notifier.orderUpdated(Number(row.entity_id));
+        await ctx.reply(r.changed ? '✅ Выдано, заказ выполнен' : 'Статус уже: ' + r.status, { reply_parameters: { message_id: ctx.message.message_id } });
+      } catch (error) { await ctx.reply('Не удалось: ' + (error instanceof AppError ? error.code : 'ошибка')); }
+      return;
+    }
     try {
       const userId = await adminReply(db, Number(row.entity_id), String(ctx.from.id), ctx.message.text);
       await notifier.supportReply(userId, ctx.message.text.trim());
