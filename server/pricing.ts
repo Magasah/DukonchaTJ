@@ -23,11 +23,11 @@ export type Pricing = {
 // Закупочные цены Playerok (из прошлой версии проекта). Владелец меняет их в админке.
 export const defaultPricing: Pricing = {
   version: 1,
-  rateMicro: 125_000,
+  rateMicro: 113_800,   // курс TAJSEL; в авто-режиме заменяется курсом Alif
   buyFeeBps: 0,
   bankFeeBps: 0,
   minProfit: 100,
-  roundTo: 10,
+  roundTo: 100,         // до целого сомони, как в TAJSEL
   stars: { markupBps: 1000, min: 50, max: 100_000, packages: [[50, 9000], [100, 17000], [200, 33000], [300, 49100], [500, 79500], [1000, 160000]] },
   premium: { markupBps: 1000, packages: [[3, 132000], [6, 172000], [12, 305000]] },
   steam: { markupBps: 800, supplierFeeBps: 1000, minRub: 100, maxRub: 30_000 },

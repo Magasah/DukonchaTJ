@@ -6,7 +6,9 @@ import type { Db } from './db.ts';
 import { esc, tjs } from './money.ts';
 import { safe, type Notifier } from './notify.ts';
 import { balance, reviewTopup, setOrderStatus, AppError } from './store.ts';
-import { adminReply } from './features.ts';
+import { adminReply, userMessage } from './features.ts';
+import { randomUUID } from 'node:crypto';
+import { upsertUser } from './store.ts';
 
 const rejectReasons: Record<string, string> = {
   nofunds: 'Деньги не поступили',
@@ -22,7 +24,7 @@ const cancelReasons: Record<string, string> = {
 const statusText: Record<string, string> = { paid: '🟡 Оплачен, ждёт', processing: '🔵 В работе', done: '✅ Выполнен', cancelled: '❌ Отменён' };
 const kindIcon: Record<string, string> = { stars: '⭐️', premium: '💎', steam: '🎮', product: '🛍' };
 
-export type BotHandle = { notifier: Notifier; mount(app: Express): void; start(): Promise<void>; stop(): Promise<void> };
+export type BotHandle = { notifier: Notifier; mount(app: Express): void; start(): Promise<void>; stop(): Promise<void>; username(): string };
 
 export function createBot(db: Db, config: Config): BotHandle {
   const bot = new Bot(config.botToken);
@@ -171,6 +173,11 @@ export function createBot(db: Db, config: Config): BotHandle {
       '<b>Дӯконча</b> — Telegram Stars, Premium и пополнение Steam.\n\nПополните баланс переводом с карты или кошелька, а заказ мы выполним быстро и вручную.',
       { parse_mode: 'HTML', reply_markup: appButton('🛍 Открыть магазин') });
   });
+  bot.command('support', async (ctx) => {
+    if (ctx.chat.type !== 'private') return;
+    await ctx.reply('💬 Напишите вопрос прямо сюда — оператор ответит в этом чате. Можно прислать скриншот.\n\nБыстрые ответы — в приложении: Поддержка.',
+      { reply_markup: appButton('Открыть поддержку', 'support') });
+  });
   bot.command('admin', async (ctx) => {
     if (!isAdmin(ctx)) return;
     await ctx.reply('Панель управления', { reply_markup: appButton('⚙️ Админка', 'admin') });
@@ -198,6 +205,25 @@ export function createBot(db: Db, config: Config): BotHandle {
     } catch (error) {
       await ctx.reply(error instanceof AppError && error.code === 'closed' ? 'Чат уже закрыт' : 'Не удалось отправить');
     }
+  });
+
+  // Покупатель пишет боту в личку → это сообщение в поддержку (тот же чат, что в приложении).
+  bot.on(['message:text', 'message:photo'], async (ctx, next) => {
+    if (ctx.chat.type !== 'private' || isAdmin(ctx) || ctx.message.text?.startsWith('/')) return next();
+    const from = ctx.from;
+    await upsertUser(db, { id: String(from.id), username: from.username ?? '', firstName: from.first_name ?? '', lastName: from.last_name ?? '', photoUrl: '', languageCode: from.language_code ?? '', isPremium: from.is_premium === true });
+    const photo = !!ctx.message.photo;
+    const text = (ctx.message.text ?? ctx.message.caption ?? '').trim() || '📷 Фото';
+    const result = await userMessage(db, String(from.id), text, randomUUID(), [], 'telegram', photo);
+    if (result.notify) await notifier.supportMessage(result.ticketId, text);
+    if (photo) {
+      // Скриншот пересылаем админам: на него тоже можно ответить реплаем.
+      await Promise.all(admins.map(async (chat) => {
+        const copy = await bot.api.copyMessage(chat, ctx.chat.id, ctx.message.message_id, { caption: `📷 Чат №${result.ticketId} · ${from.first_name ?? ''}${from.username ? ' @' + from.username : ''}` });
+        await remember('ticket', String(result.ticketId), chat, copy.message_id, true);
+      }));
+    }
+    if (result.fresh) await ctx.reply('✅ Передали в поддержку. Ответ придёт сюда, обычно за 5–15 минут.');
   });
 
   /* ---------- кнопки админа ---------- */
@@ -264,7 +290,7 @@ export function createBot(db: Db, config: Config): BotHandle {
       if (config.publicUrl.startsWith('https://')) {
         safe(bot.api.setChatMenuButton({ menu_button: { type: 'web_app', text: 'Магазин', web_app: { url: config.publicUrl } } }).then(() => {}));
       }
-      await bot.api.setMyCommands([{ command: 'start', description: 'Открыть магазин' }]);
+      await bot.api.setMyCommands([{ command: 'start', description: 'Открыть магазин' }, { command: 'support', description: 'Написать в поддержку' }]);
       if (useWebhook) {
         await bot.api.setWebhook(config.publicUrl + '/tg/webhook', { secret_token: webhookSecret, allowed_updates: ['message', 'callback_query'], drop_pending_updates: false });
         console.log('bot: webhook', config.publicUrl + '/tg/webhook');
@@ -274,6 +300,7 @@ export function createBot(db: Db, config: Config): BotHandle {
       }
     },
     async stop() { if (!useWebhook) await bot.stop(); },
+    username: () => (bot.isInited() ? bot.botInfo.username : '') ?? '',
   };
 }
 

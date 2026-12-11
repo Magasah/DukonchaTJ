@@ -12,25 +12,28 @@ async function fund(userId: string, amount: number) {
   await admin(`/admin/users/${userId}/adjust`, 'POST', { amount, note: 'тест', requestKey: h.key() });
 }
 
-test('витрина: Standoff/Robux/PUBG видны, без закупки товары скрыты, цена не ниже закупки', async () => {
+test('витрина: все категории TAJSEL в продаже, цена не ниже закупки, примерная закупка помечена', async () => {
   const user = await h.login('3001');
   const shop = (await user('/shop')).body;
   const cats = shop.categories.map((c: { id: string }) => c.id);
-  assert.ok(cats.includes('standoff2') && cats.includes('roblox') && cats.includes('pubg'));
-  assert.ok(!cats.includes('tiktok') && !cats.includes('nft') && !cats.includes('cpm2'), 'без закупки не продаём');
+  for (const id of ['standoff2', 'roblox', 'pubg', 'tiktok', 'nft', 'cpm2']) assert.ok(cats.includes(id), id);
+  const tiktok100 = shop.products.find((p: ShopItem) => p.category_id === 'tiktok' && p.units === 100);
+  assert.equal(tiktok100.price, 1300, 'цена как в TAJSEL');
+  const estimated = (await (await h.login(ADMIN))('/admin/catalog')).body.products.filter((p: { problem: string }) => p.problem === 'cost_estimated');
+  assert.ok(estimated.length >= 12, 'TikTok/NFT/CPM2 помечены «уточните закупку»');
   assert.ok(!('markup_bps' in shop.categories[0]), 'наценку наружу не отдаём');
   const admin = await h.login(ADMIN);
   const all = (await admin('/admin/catalog')).body.products;
   for (const p of all.filter((x: { calc: unknown }) => x.calc)) assert.ok(p.calc.profit >= 100 && p.calc.price > p.calc.cost);
   const gold = shop.products.find((p: ShopItem) => p.category_id === 'standoff2' && p.units === 100);
-  // 189 ₽ × 0,125 = 23,63 TJS закупка → +8% → ≥ 25,52 TJS
-  assert.ok(gold.price >= 2552, String(gold.price));
+  // 189 ₽ × 0,1138 = 21,51 TJS закупка → +8% = 23,23 → вверх до целого: 24 TJS (как в TAJSEL)
+  assert.equal(gold.price, 2400);
 });
 
 test('админ не может включить товар без закупки или с ценой ниже минимальной', async () => {
   const admin = await h.login(ADMIN);
   const tik = (await admin('/admin/catalog')).body.products.find((p: { category_id: string; units: number }) => p.category_id === 'tiktok' && p.units === 100);
-  const base = { ...tik, active: true };
+  const base = { ...tik, active: true, cost_dirams: null, cost_kop: null };
   const noCost = await admin(`/admin/products/${tik.id}`, 'PUT', base);
   assert.equal(noCost.body.error, 'no_cost');
   const low = await admin(`/admin/products/${tik.id}`, 'PUT', { ...base, cost_dirams: 1250, price_fixed: 1300 });

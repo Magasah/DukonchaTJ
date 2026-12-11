@@ -13,11 +13,11 @@ type Cat = {
 type Prod = {
   id: number; category_id: string; title: string; title_tj: string; description: string; description_tj: string; images: string[]; units: number | null; region: string;
   cost_kop: number | null; cost_dirams: number | null; markup_bps: number | null; price_fixed: number | null; compare_at: number | null; stock: number | null;
-  sold: number; active: boolean; position: number; calc?: Calc; problem?: '' | 'no_cost' | 'fixed_too_low' | 'sold_out';
+  sold: number; active: boolean; position: number; calc?: Calc; problem?: '' | 'no_cost' | 'fixed_too_low' | 'sold_out' | 'cost_estimated'; cost_estimated?: boolean;
 };
 type Data = { categories: Cat[]; products: Prod[] };
 
-const problems: Record<string, string> = { no_cost: 'Укажите закупку', fixed_too_low: 'Цена ниже закупки', sold_out: 'Продано' };
+const problems: Record<string, string> = { no_cost: 'Укажите закупку', fixed_too_low: 'Цена ниже закупки', sold_out: 'Продано', cost_estimated: 'Закупка примерная' };
 const inputTypes: { value: InputType; label: string }[] = [
   { value: 'game_id', label: 'ID игрока' }, { value: 'tg_username', label: 'Username TG' }, { value: 'tiktok', label: 'TikTok' }, { value: 'none', label: 'Не нужно' },
 ];
@@ -34,7 +34,7 @@ export function AdminCatalogHome() {
     <Group footer="Товар без закупки или с ценой ниже закупки не появится в магазине — так вы никогда не продаёте в минус.">
       {categories.map((c) => {
         const list = products.filter((p) => p.category_id === c.id);
-        const issues = list.filter((p) => p.problem === 'no_cost' || p.problem === 'fixed_too_low').length;
+        const issues = list.filter((p) => p.problem && p.problem !== 'sold_out').length;
         return <Row key={c.id} href={'#/admin/category/' + c.id} icon={<img className="tile" src={c.icon} alt="" style={{ objectFit: 'cover' }} />}
           title={<>{c.title}{!c.active && <span className="t-foot"> · выкл</span>}</>}
           sub={`${list.filter((p) => p.active).length} в продаже из ${list.length} · наценка ${c.markup_bps / 100}%`} trailing={<Badge n={issues} />} />;
@@ -68,7 +68,7 @@ export function AdminCategory({ id }: { id: string }) {
       sub={p.calc ? `закупка ${tjs(p.calc.cost)} · прибыль ${tjs(p.calc.profit)}${p.stock !== null ? ` · остаток ${p.stock}` : ''} · продано ${p.sold}` : 'нет закупки'}
       trailing={<span style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 }}>
         {p.calc && <b className="num">{tjs(p.calc.price)}</b>}
-        {p.problem ? <Status label={problems[p.problem]} tone="danger" /> : <Status label={p.active ? 'В продаже' : 'Скрыт'} tone={p.active ? 'success' : 'neutral'} />}
+        {p.problem ? <Status label={problems[p.problem]} tone={p.problem === 'cost_estimated' || p.problem === 'sold_out' ? 'warning' : 'danger'} /> : <Status label={p.active ? 'В продаже' : 'Скрыт'} tone={p.active ? 'success' : 'neutral'} />}
       </span>} />)}</Group> : <Empty icon="bag" title="Товаров нет" />}
 
     <Card>
@@ -183,7 +183,8 @@ export function AdminProduct({ id, categoryId }: { id: string; categoryId: strin
     <Card>
       <span className="t-headline">Цена и прибыль</span>
       <Segmented<'rub' | 'tjs'> value={costCur} onChange={setCostCur} options={[{ value: 'rub', label: 'Закупка в ₽' }, { value: 'tjs', label: 'Закупка в TJS' }]} />
-      <Field label={costCur === 'rub' ? 'Закупка (Playerok и т.п.), ₽' : 'Закупка, TJS'} value={f.cost} onChange={field('cost')} inputMode="decimal" />
+      <Field label={costCur === 'rub' ? 'Закупка (Playerok и т.п.), ₽' : 'Закупка, TJS'} value={f.cost} onChange={field('cost')} inputMode="decimal"
+        hint={p.cost_estimated ? '⚠️ Примерная закупка (цена TAJSEL ÷ 1,15). Впишите реальную — пометка исчезнет.' : undefined} />
       <div className="btn-row">
         <Field label="Своя цена, TJS" value={f.fixed} onChange={field('fixed')} inputMode="decimal" hint="Пусто = по наценке" />
         <Field label="Наценка, %" value={f.markup} onChange={field('markup')} inputMode="decimal" hint={`Пусто = ${(cat?.markup_bps ?? 0) / 100}%`} />

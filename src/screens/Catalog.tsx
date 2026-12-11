@@ -178,7 +178,6 @@ function PackagesBuy({ cat, items }: { cat: Category; items: ShopItem[] }) {
       <Card tight>
         {cat.input_type !== 'none' && <Field label={cat.input_label} value={input} onChange={setInput} inputMode={cat.input_type === 'game_id' ? 'numeric' : 'text'}
           prefix={<Icon name={cat.input_type === 'game_id' ? 'gamepad' : 'at'} />} error={touched && !valid && t.inputError} hint={cat.input_hint || undefined} />}
-        {cat.input_type === 'tiktok' && <span className="t-foot">{t.noLogin}</span>}
         <Button disabled={!chosen} onClick={() => { setTouched(true); if (valid && chosen) setOpen(true); else haptic.error(); }}>
           {chosen ? fill(t.buyFor, { price: tjs(chosen.price) }) : t.choosePackage}</Button>
       </Card>

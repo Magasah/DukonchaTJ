@@ -2,11 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import { api, newKey } from '../lib/api';
 import { answer, answerQuick, quickQuestions, type Reply } from '../lib/assistant';
 import { useQuery, useStored } from '../lib/hooks';
-import { haptic } from '../lib/telegram';
+import { haptic, openLink } from '../lib/telegram';
+import { ChatMessages, type ChatMessage } from '../ui/Chat';
 import { Button, Icon, Screen, errorText, useApp } from '../ui';
 
-type ServerMessage = { id: number; author: 'user' | 'admin' | 'bot' | 'system'; text: string; created_at: string };
-type Ticket = { id: number; status: 'open' | 'closed'; messages: ServerMessage[] } | null;
+type Ticket = { id: number; status: 'open' | 'closed'; unread_admin: number; messages: ChatMessage[] } | null;
 type Local = { from: 'me' | 'bot'; text: string; links?: Reply['links']; unknown?: boolean };
 
 /** Поддержка: сначала мгновенный офлайн-помощник, при необходимости — живой оператор в том же окне. */
@@ -56,16 +56,16 @@ export function Support() {
   const lastUnknown = !open && local.at(-1)?.unknown;
   const lastQuestion = [...local].reverse().find((m) => m.from === 'me')?.text ?? '';
   const greeting = me.app.supportGreeting || t.supportHello;
-  return <Screen title={t.supportTitle} back="" tabs={false}
-    action={open ? <Button small variant="secondary" onClick={closeChat}>{t.endChat}</Button> : undefined}>
+  return <Screen back="" tabs={false}>
+    <div className="chat-head">
+      <div className="avatar"><Icon name="support" /></div>
+      <div className="grow"><div className="t-headline">{t.supportTitle} Дӯконча</div><div className="t-foot online">{t.replyTime}</div></div>
+    </div>
+    {me.botUsername && <Button variant="secondary" icon={<img src="/catalog/icons/telegram.webp" alt="" />} onClick={() => openLink('https://t.me/' + me.botUsername)}>{t.openInTelegram}</Button>}
     <div className="chat">
       <div className="bubble in"><small>{t.assistant}</small>{greeting}</div>
 
-      {ticket.data && ticket.data.messages.map((m) => m.author === 'system'
-        ? <div key={m.id} className="chat-system t-foot">{m.text}</div>
-        : <div key={m.id} className={'bubble ' + (m.author === 'user' ? 'out' : 'admin')}>
-            {m.author !== 'user' && <small>{t.operator}</small>}{m.text}
-          </div>)}
+      {ticket.data && <ChatMessages messages={ticket.data.messages} mine="user" unreadByOther={open ? ticket.data.unread_admin : 0} labels={{ other: t.operator, telegram: 'Telegram' }} />}
       {ticket.data?.status === 'closed' && !local.length && <div className="chat-system t-foot">{t.chatClosed}</div>}
       {open && ticket.data!.messages.at(-1)?.author === 'user' && <div className="chat-system t-foot">{t.operatorWait}</div>}
 
@@ -79,6 +79,7 @@ export function Support() {
         {quickQuestions.map((k) => <button key={k} type="button" className="chip" onClick={() => ask(t[k], answerQuick(k, context))}>{t[k]}</button>)}
         {!lastUnknown && local.length > 0 && <button type="button" className="chip" onClick={() => toOperator(lastQuestion || t.callOperator)}>{t.callOperator}</button>}
       </div>}
+      {open && <Button variant="danger" small onClick={closeChat}>{t.endChat}</Button>}
       <div ref={end} />
     </div>
     <div className="composer">

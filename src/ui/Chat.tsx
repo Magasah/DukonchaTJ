@@ -1,0 +1,41 @@
+/** Сообщения чата в стиле Telegram: время внутри пузыря, галочки прочтения, разделители по дням. */
+import type { ReactNode } from 'react';
+import { useApp } from './index';
+
+export type ChatMessage = { id: number | string; author: 'user' | 'admin' | 'bot' | 'system'; text: string; created_at?: string; source?: 'app' | 'telegram'; has_photo?: boolean };
+
+const time = (iso?: string) => iso ? new Date(iso).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }) : '';
+function day(iso: string, lang: 'ru' | 'tj') {
+  const d = new Date(iso), now = new Date();
+  const same = (a: Date, b: Date) => a.toDateString() === b.toDateString();
+  const yesterday = new Date(now); yesterday.setDate(now.getDate() - 1);
+  if (same(d, now)) return lang === 'tj' ? 'Имрӯз' : 'Сегодня';
+  if (same(d, yesterday)) return lang === 'tj' ? 'Дирӯз' : 'Вчера';
+  return d.toLocaleDateString(lang === 'tj' ? 'tg-TJ' : 'ru-RU', { day: 'numeric', month: 'long' });
+}
+
+/**
+ * mine — чьи сообщения справа ('user' для покупателя, 'admin' для админа).
+ * unreadByOther — сколько последних моих сообщений ещё не прочитано (одна галочка), остальные — две.
+ */
+export function ChatMessages({ messages, mine, unreadByOther = 0, labels }: { messages: ChatMessage[]; mine: 'user' | 'admin'; unreadByOther?: number; labels: { other: string; telegram: string } }) {
+  const { lang } = useApp();
+  const myIds = messages.filter((m) => m.author === mine).map((m) => m.id);
+  const unread = new Set(unreadByOther > 0 ? myIds.slice(-unreadByOther) : []);
+  const out: ReactNode[] = [];
+  let lastDay = '';
+  for (const m of messages) {
+    if (m.created_at) {
+      const d = day(m.created_at, lang);
+      if (d !== lastDay) { out.push(<div key={'d' + m.id} className="chat-day"><span>{d}</span></div>); lastDay = d; }
+    }
+    if (m.author === 'system') { out.push(<div key={m.id} className="chat-system t-foot">{m.text}</div>); continue; }
+    const own = m.author === mine;
+    out.push(<div key={m.id} className={'bubble ' + (own ? 'out' : m.author === 'admin' ? 'admin' : 'in')}>
+      {!own && <small>{labels.other}</small>}
+      {m.has_photo && <span className="bubble-photo">📷</span>}{m.text}
+      <span className="meta">{m.source === 'telegram' && <span title={labels.telegram}>TG · </span>}{time(m.created_at)}{own && <span className="ticks">{unread.has(m.id) ? '✓' : '✓✓'}</span>}</span>
+    </div>);
+  }
+  return <>{out}</>;
+}

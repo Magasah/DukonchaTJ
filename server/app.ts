@@ -15,6 +15,7 @@ import {
   adminReply, adminTicket, adminTickets, allBanners, closeTicket, getApp, liveBanners, myTicket, saveApp, saveBanner, saveMedia,
   searchUsers, setBlocked, setNote, userMessage, userProfile, type AppSettings,
 } from './features.ts';
+import { getRateSettings, refreshRate, saveRateSettings } from './rates.ts';
 import { adminCatalog, archiveProduct, previewPrice, saveCategory, saveProduct, shop, shopProduct } from './catalog.ts';
 
 declare module 'express-serve-static-core' { interface Request { userId: string; isAdmin: boolean } }
@@ -47,7 +48,7 @@ async function toWebp(body: unknown, width: number, height: number, quality = 82
   } catch { throw new AppError(415, 'image'); }
 }
 
-export function createApp(db: Db, config: Config, notifier: Notifier, extra?: (app: express.Express) => void) {
+export function createApp(db: Db, config: Config, notifier: Notifier, extra?: (app: express.Express) => void, botUsername: () => string = () => '') {
   const app = express();
   const limit = rateLimiter();
   app.disable('x-powered-by');
@@ -127,7 +128,7 @@ export function createApp(db: Db, config: Config, notifier: Notifier, extra?: (a
     const [bal, open, pricing, s, unread] = await Promise.all([
       balance(db, req.userId), openTopup(db, req.userId), getPricing(db), appSettings(),
       db.query("SELECT COALESCE(SUM(unread_user),0)::int AS n FROM support_tickets WHERE user_id=$1", [req.userId])]);
-    res.json({ user, balance: bal, isAdmin: req.isAdmin, openTopup: open, support: pricing.support, supportUnread: unread.rows[0].n,
+    res.json({ user, balance: bal, isAdmin: req.isAdmin, openTopup: open, support: pricing.support, supportUnread: unread.rows[0].n, botUsername: botUsername(),
       app: { season: s.season, effects: s.effects, maintenance: s.maintenance, maintenanceText: s.maintenanceText, supportGreeting: s.supportGreeting } });
   }));
   app.patch('/api/me', route(async (req, res) => {
@@ -284,6 +285,12 @@ export function createApp(db: Db, config: Config, notifier: Notifier, extra?: (a
     res.json(await methods(db, false));
   }));
 
+  app.get('/api/admin/rate', route(async (_req, res) => { res.json({ ...(await getRateSettings(db)), rateMicro: (await getPricing(db)).rateMicro }); }));
+  app.put('/api/admin/rate', route(async (req, res) => { await saveRateSettings(db, req.body); res.json({ ...(await getRateSettings(db)), rateMicro: (await getPricing(db)).rateMicro }); }));
+  app.post('/api/admin/rate/refresh', route(async (_req, res) => {
+    const result = await refreshRate(db, fetch, true);
+    res.json({ ...(await getRateSettings(db)), rateMicro: (await getPricing(db)).rateMicro, error: result.error ?? null });
+  }));
   app.get('/api/admin/catalog', route(async (_req, res) => { res.json(await adminCatalog(db)); }));
   app.put('/api/admin/categories/:id', route(async (req, res) => { res.json(await saveCategory(db, param(req, 'id'), req.body ?? {})); }));
   app.post('/api/admin/products/preview', route(async (req, res) => { res.json(await previewPrice(db, req.body ?? {})); }));

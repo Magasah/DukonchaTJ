@@ -76,10 +76,10 @@ export async function saveMedia(db: Db, content: Buffer, mime: string) {
 }
 
 /* ---------- поддержка ---------- */
-const messageFields = 'id, author, text, created_at';
+const messageFields = 'id, author, text, source, has_photo, created_at';
 
 export async function myTicket(db: Db, userId: string) {
-  const ticket = (await db.query("SELECT id, status, created_at FROM support_tickets WHERE user_id=$1 ORDER BY (status='open') DESC, id DESC LIMIT 1", [userId])).rows[0];
+  const ticket = (await db.query("SELECT id, status, created_at, unread_admin FROM support_tickets WHERE user_id=$1 ORDER BY (status='open') DESC, id DESC LIMIT 1", [userId])).rows[0];
   if (!ticket) return null;
   const messages = (await db.query(`SELECT ${messageFields} FROM support_messages WHERE ticket_id=$1 ORDER BY id`, [ticket.id])).rows;
   await db.query('UPDATE support_tickets SET unread_user=0 WHERE id=$1', [ticket.id]);
@@ -87,7 +87,7 @@ export async function myTicket(db: Db, userId: string) {
 }
 
 /** Сообщение пользователя оператору. Открывает чат, если его нет. Возвращает, нужно ли звать админа. */
-export async function userMessage(db: Db, userId: string, text: string, requestKey: string, transcript: string[] = []) {
+export async function userMessage(db: Db, userId: string, text: string, requestKey: string, transcript: string[] = [], source: 'app' | 'telegram' = 'app', hasPhoto = false) {
   const clean = text.trim().slice(0, 2000);
   if (!clean) throw new AppError(400, 'text');
   return tx(db, async (client) => {
@@ -102,11 +102,11 @@ export async function userMessage(db: Db, userId: string, text: string, requestK
       }
     }
     const inserted = await client.query(
-      `INSERT INTO support_messages (ticket_id, author, text, request_key) VALUES ($1,'user',$2,$3) ON CONFLICT DO NOTHING RETURNING id`, [ticket.id, clean, requestKey]);
-    if (!inserted.rowCount) return { ticketId: ticket.id as number, notify: false };
+      `INSERT INTO support_messages (ticket_id, author, text, request_key, source, has_photo) VALUES ($1,'user',$2,$3,$4,$5) ON CONFLICT DO NOTHING RETURNING id`, [ticket.id, clean, requestKey, source, hasPhoto]);
+    if (!inserted.rowCount) return { ticketId: ticket.id as number, notify: false, fresh: false };
     await client.query('UPDATE support_tickets SET unread_admin=unread_admin+1, updated_at=now() WHERE id=$1', [ticket.id]);
     // Админу пишем при новом чате и когда он уже прочитал прошлое (не спамим на каждое сообщение).
-    return { ticketId: ticket.id as number, notify: fresh || ticket.unread_admin === 0 };
+    return { ticketId: ticket.id as number, notify: fresh || ticket.unread_admin === 0, fresh };
   });
 }
 

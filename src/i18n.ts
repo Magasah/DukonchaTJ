@@ -60,6 +60,7 @@ const ru = {
   soldOut: 'Уже продано — выберите другой товар', games: 'Игры и сервисы', quickBuy: 'Быстрая покупка', left: 'Осталось: {n}', lastOne: 'Последний',
   fromPrice: 'от {price}', buy: 'Купить', description: 'Описание', delivery: 'Выдача', deliveryManual: 'Вручную, 5–30 минут', deliveryCode: 'Кодом в заказе',
   yourCode: 'Ваш код / данные', redeem: 'Активировать', region: 'Регион', choosePackage: 'Выберите пакет', inputError: 'Проверьте данные получателя',
+  replyTime: 'Отвечаем обычно за 5–15 минут', openInTelegram: 'Написать в чат Telegram',
   catalogEmpty: 'Товары скоро появятся', all: 'Все', noLogin: 'Пароль от аккаунта никогда не вводите в приложении — оператор сам напишет, если нужно.',
 };
 
@@ -120,6 +121,7 @@ const tj: typeof ru = {
   soldOut: 'Аллакай фурӯхта шуд — моли дигар интихоб кунед', games: 'Бозиҳо ва хизматҳо', quickBuy: 'Хариди зуд', left: 'Боқӣ: {n}', lastOne: 'Охирин',
   fromPrice: 'аз {price}', buy: 'Харидан', description: 'Тавсиф', delivery: 'Супоридан', deliveryManual: 'Дастӣ, 5–30 дақиқа', deliveryCode: 'Бо код дар фармоиш',
   yourCode: 'Коди шумо / маълумот', redeem: 'Фаъол кардан', region: 'Минтақа', choosePackage: 'Бастаро интихоб кунед', inputError: 'Маълумоти гирандаро санҷед',
+  replyTime: 'Одатан дар 5–15 дақиқа ҷавоб медиҳем', openInTelegram: 'Дар чати Telegram нависед',
   catalogEmpty: 'Молҳо ба зудӣ пайдо мешаванд', all: 'Ҳама', noLogin: 'Пароли аккаунтро ҳеҷ гоҳ дар барнома ворид накунед — агар лозим бошад, оператор худаш менависад.',
 };
 

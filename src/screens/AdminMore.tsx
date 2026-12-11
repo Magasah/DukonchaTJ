@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { api, newKey } from '../lib/api';
 import { date, parseMoney, tjs } from '../lib/format';
 import { go, useQuery } from '../lib/hooks';
+import { openLink } from '../lib/telegram';
+import { ChatMessages, type ChatMessage } from '../ui/Chat';
 import { Badge, Button, Card, Empty, ErrorState, Field, Group, Icon, Row, Segmented, Sheet, Skeleton, Status, Switch, Tile, errorText, useApp, type AppConfig, type Season } from '../ui';
 import { kindTile, type Order } from './Orders';
 
@@ -10,8 +12,7 @@ const who = (x: { first_name?: string; username?: string; user_id?: string; id?:
 
 /* ---------- чаты поддержки ---------- */
 type TicketRow = { id: number; status: string; unread_admin: number; updated_at: string; user_id: string; first_name: string; username: string; last_text: string };
-type Message = { id: number; author: 'user' | 'admin' | 'bot' | 'system'; text: string; created_at: string };
-type AdminTicket = { id: number; status: 'open' | 'closed'; user_id: string; first_name: string; username: string; lang: string; balance: number; messages: Message[] };
+type AdminTicket = { id: number; status: 'open' | 'closed'; user_id: string; first_name: string; username: string; lang: string; balance: number; messages: ChatMessage[] };
 
 export function Chats() {
   const { lang } = useApp();
@@ -34,7 +35,7 @@ const templates = [
 ];
 
 export function Chat({ id }: { id: number }) {
-  const { lang, toast, t } = useApp();
+  const { toast, t } = useApp();
   const data = useQuery<AdminTicket>('/admin/support/' + id, { poll: 6000 });
   const [text, setText] = useState('');
   const end = useRef<HTMLDivElement>(null);
@@ -52,12 +53,10 @@ export function Chat({ id }: { id: number }) {
   return <>
     <Group>
       <Row href={'#/admin/user/' + c.user_id} icon={<Tile icon="user" tone="blue" />} title={who(c)} sub={`Баланс ${tjs(c.balance)} · язык ${c.lang}`} />
+      {c.username && <Row onClick={() => openLink('https://t.me/' + c.username)} icon={<Tile icon="chat" tone="indigo" />} title="Написать в Telegram лично" />}
     </Group>
     <div className="chat">
-      {c.messages.map((m) => m.author === 'system'
-        ? <div key={m.id} className="chat-system t-foot">{m.text}</div>
-        : <div key={m.id} className={'bubble ' + (m.author === 'admin' ? 'out' : 'in')}>
-            <small>{m.author === 'admin' ? 'Вы' : 'Покупатель'} · {date(m.created_at, lang)}</small>{m.text}</div>)}
+      <ChatMessages messages={c.messages} mine="admin" labels={{ other: 'Покупатель', telegram: 'из Telegram' }} />
       <div ref={end} />
     </div>
     {c.status === 'open' ? <>

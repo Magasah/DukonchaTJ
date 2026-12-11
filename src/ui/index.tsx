@@ -11,7 +11,7 @@ export type Season = 'default' | 'winter' | 'spring' | 'summer' | 'autumn';
 export type AppConfig = { season: Season; effects: boolean; maintenance: boolean; maintenanceText: string; supportGreeting?: string };
 export type Me = {
   user: { id: string; username: string; first_name: string; last_name: string; photo_url: string; lang: Lang; blocked: boolean; block_reason: string };
-  balance: number; isAdmin: boolean; support: string; supportUnread: number; app: AppConfig;
+  balance: number; isAdmin: boolean; support: string; supportUnread: number; app: AppConfig; botUsername?: string;
   openTopup: { id: string; status: 'draft' | 'pending'; amount: number } | null;
 };
 export type Banner = { id: number; title: string; subtitle: string; image: string; link: string; is_ad: boolean; advertiser: string };

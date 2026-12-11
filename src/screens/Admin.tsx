@@ -174,9 +174,13 @@ function PricingForm() {
 
   const preview = data.data.preview;
   return <>
+    <RateCard onApplied={(rateMicro) => { setP((cur) => cur && { ...cur, rateMicro }); void data.reload().then(() => setP(null)); }} />
     <Card>
       <span className="t-headline">Общие</span>
-      {numField('Курс: TJS за 1 ₽', String(p.rateMicro / 1e6).replace('.', ','), (v) => set({ rateMicro: Math.round(Number(v.replace(',', '.')) * 1e6) }), 'Сколько сомони стоит вам 1 рубль закупки')}
+      {numField('Курс вручную: TJS за 1 ₽', String(p.rateMicro / 1e6).replace('.', ','), (v) => set({ rateMicro: Math.round(Number(v.replace(',', '.')) * 1e6) }), 'В авто-режиме это поле обновляется само каждый час')}
+      <span className="t-caps">Округление цены вверх</span>
+      <div className="chips">{[[1, 'до дирама'], [10, 'до 10 дирам'], [100, 'до сомони']].map(([v, l]) =>
+        <button key={v} type="button" className="chip" aria-pressed={p.roundTo === v} onClick={() => set({ roundTo: v as number })}>{l}</button>)}</div>
       {numField('Комиссия при закупке, %', pct(p.buyFeeBps), (v) => set({ buyFeeBps: toBps(v) }), 'Комиссия площадки/обмена при покупке (Playerok и т.п.)')}
       {numField('Комиссия банка на приём, %', pct(p.bankFeeBps), (v) => set({ bankFeeBps: toBps(v) }), 'Если банк берёт % с входящих переводов')}
       {numField('Минимальная прибыль с заказа, TJS', rubText(p.minProfit), (v) => set({ minProfit: toKop(v) }))}
@@ -212,6 +216,36 @@ function PricingForm() {
           sub={`закупка ${tjs(q.cost)} · прибыль ${tjs(q.profit)}`} value={tjs(q.price)} strong />))}
     </Group>
   </>;
+}
+
+type Rate = { mode: 'auto' | 'manual'; safetyBps: number; rateMicro: number; last: { sellMicro: number; fetchedAt: string; applied: number } | null; error?: string | null };
+
+/** Курс: авто по Alif (курс продажи рубля + запас) или вручную. */
+function RateCard({ onApplied }: { onApplied(rateMicro: number): void }) {
+  const { toast, t, lang } = useApp();
+  const data = useQuery<Rate>('/admin/rate');
+  const [safety, setSafety] = useState<string | null>(null);
+  if (!data.data) return <Skeleton height={160} />;
+  const r = data.data;
+  const shown = safety ?? String(r.safetyBps / 100).replace('.', ',');
+  async function save(mode = r.mode) {
+    try { data.set(await api<Rate>('/admin/rate', { method: 'PUT', body: { mode, safetyBps: toBps(shown || '0') } })); toast(t.saved); } catch (error) { toast(errorText(t, error), 'error'); }
+  }
+  async function refresh() {
+    const next = await api<Rate>('/admin/rate/refresh', { body: {} });
+    data.set(next);
+    if (next.error) toast('Alif не ответил — курс прежний', 'error'); else { toast(`1 ₽ = ${next.rateMicro / 1e6} TJS`); onApplied(next.rateMicro); }
+  }
+  return <Card>
+    <div className="card-row"><span className="t-headline">Курс рубля</span><b className="num">{(r.rateMicro / 1e6).toFixed(4).replace('.', ',')} TJS</b></div>
+    <Segmented<'auto' | 'manual'> value={r.mode} onChange={(v) => void save(v)} options={[{ value: 'auto', label: 'Авто (Alif)' }, { value: 'manual', label: 'Вручную' }]} />
+    {r.mode === 'auto' && <>
+      <span className="t-sub">Каждый час берём курс <b>продажи</b> рубля в Alif (по нему вы покупаете рубли) и добавляем запас. Все цены пересчитываются сами — в минус не уйдёте. Если Alif не ответил, курс не меняется.</span>
+      <Field label="Запас к курсу, %" value={shown} onChange={(v) => setSafety(v.replace(/[^\d.,]/g, ''))} inputMode="decimal" hint="1% покрывает скачки курса между обновлениями" />
+      {r.last && <span className="t-foot">Alif: {(r.last.sellMicro / 1e6).toFixed(4)} · обновлено {date(r.last.fetchedAt, lang)}</span>}
+      <div className="btn-row"><Button variant="secondary" onClick={() => save()}>{t.save}</Button><Button variant="secondary" onClick={refresh} icon={<Icon name="refresh" />}>Обновить сейчас</Button></div>
+    </>}
+  </Card>;
 }
 
 function PkgRow({ units, kop, onChange, onRemove }: { units: number; kop: number; onChange(u: number, k: number): void; onRemove(): void }) {

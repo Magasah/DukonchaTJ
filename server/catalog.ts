@@ -12,7 +12,7 @@ export type Category = {
 export type Product = {
   id: number; category_id: string; title: string; title_tj: string; description: string; description_tj: string; images: string[];
   units: number | null; region: string; cost_kop: number | null; cost_dirams: number | null; markup_bps: number | null;
-  price_fixed: number | null; compare_at: number | null; stock: number | null; sold: number; active: boolean; archived: boolean; position: number;
+  price_fixed: number | null; compare_at: number | null; stock: number | null; sold: number; active: boolean; archived: boolean; position: number; cost_estimated: boolean;
 };
 
 /** Проверка ввода покупателя по типу поля. Регулярки свои, админ их не задаёт (без ReDoS). */
@@ -86,7 +86,7 @@ export async function adminCatalog(db: Db) {
     categories: cats,
     products: products.map((p) => {
       const price = priced(pricing, byId.get(p.category_id)!, p);
-      const problem = !price ? 'no_cost' : price.fixedTooLow ? 'fixed_too_low' : p.stock === 0 ? 'sold_out' : '';
+      const problem = !price ? 'no_cost' : price.fixedTooLow ? 'fixed_too_low' : p.stock === 0 ? 'sold_out' : p.cost_estimated ? 'cost_estimated' : '';
       return { ...p, calc: price, problem };
     }),
   };
@@ -143,7 +143,8 @@ export async function saveProduct(db: Db, id: number | null, b: Record<string, u
     nums.cost_kop, nums.cost_dirams, nums.markup_bps, nums.price_fixed, nums.compare_at, nums.stock, b.active, b.position];
   if (id) {
     const { rowCount } = await db.query(
-      `UPDATE products SET category_id=$2, title=$3, title_tj=$4, description=$5, description_tj=$6, images=$7, units=$8, region=$9, cost_kop=$10, cost_dirams=$11,
+      `UPDATE products SET cost_estimated = cost_estimated AND cost_kop IS NOT DISTINCT FROM $10 AND cost_dirams IS NOT DISTINCT FROM $11,
+         category_id=$2, title=$3, title_tj=$4, description=$5, description_tj=$6, images=$7, units=$8, region=$9, cost_kop=$10, cost_dirams=$11,
          markup_bps=$12, price_fixed=$13, compare_at=$14, stock=$15, active=$16, position=$17, updated_at=now() WHERE id=$1 AND NOT archived`, [id, ...values]);
     if (!rowCount) throw new AppError(404, 'missing');
   } else {
