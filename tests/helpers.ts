@@ -36,7 +36,7 @@ export async function setup() {
     const { token } = await res.json();
     const call = async (path: string, method = 'GET', body?: unknown, type = 'application/json') => {
       const r = await fetch(base + path, { method, headers: { authorization: 'Bearer ' + token, ...(body ? { 'content-type': type } : {}) },
-        body: body === undefined ? undefined : Buffer.isBuffer(body) ? body : JSON.stringify(body) });
+        body: body === undefined ? undefined : Buffer.isBuffer(body) ? new Uint8Array(body) : JSON.stringify(body) });
       return { status: r.status, body: r.headers.get('content-type')?.includes('json') ? await r.json() : null };
     };
     return call;

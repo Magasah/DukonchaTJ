@@ -69,7 +69,8 @@ export function appLink(link: string, amount: number): string {
 
 /* ---------- пополнение ---------- */
 
-const topupFields = 'id, amount, method_id, method_name, details, recipient, status, reason, created_at, submitted_at, reviewed_at, (receipt IS NOT NULL) AS has_receipt';
+const topupFields = `id, amount, method_id, method_name, details, recipient, status, reason, created_at, submitted_at, reviewed_at,
+  (receipt IS NOT NULL) AS has_receipt, (SELECT logo FROM payment_methods m WHERE m.id = method_id) AS logo`;
 
 export async function openTopup(q: Db | Tx, userId: string) {
   const { rows } = await q.query(`SELECT ${topupFields} FROM topups WHERE user_id=$1 AND status IN ('draft','pending')`, [userId]);

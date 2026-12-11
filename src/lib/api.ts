@@ -1,0 +1,69 @@
+import { tg } from './telegram';
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly data: Record<string, unknown>;
+  constructor(status: number, code: string, data: Record<string, unknown> = {}) {
+    super(code); this.status = status; this.code = code; this.data = data;
+  }
+}
+
+const TOKEN_KEY = 'dk-session';
+let token: string | null = null;
+let authPromise: Promise<string> | null = null;
+
+function stored(): string | null { try { return localStorage.getItem(TOKEN_KEY); } catch { return null; } }
+function store(value: string | null) { try { value ? localStorage.setItem(TOKEN_KEY, value) : localStorage.removeItem(TOKEN_KEY); } catch { /* приватный режим */ } }
+
+/** Вход: подписанные данные Telegram → токен на 7 дней. Если initData устарели, используем сохранённый токен. */
+async function authenticate(force = false): Promise<string> {
+  if (token && !force) return token;
+  authPromise ??= (async () => {
+    try {
+      const res = await fetch('/api/auth', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ initData: tg?.initData ?? '' }) });
+      if (res.ok) { token = (await res.json()).token as string; store(token); return token; }
+      const saved = stored();
+      if (saved && !force) { token = saved; return saved; }
+      throw new ApiError(401, 'auth');
+    } catch (error) {
+      if (error instanceof ApiError) throw error;
+      const saved = stored();
+      if (saved) { token = saved; return saved; }
+      throw new ApiError(0, 'network');
+    } finally { authPromise = null; }
+  })();
+  return authPromise;
+}
+
+export async function api<T>(path: string, init: { method?: string; body?: unknown; raw?: Blob } = {}, retried = false): Promise<T> {
+  const session = await authenticate();
+  const headers: Record<string, string> = { authorization: 'Bearer ' + session };
+  let body: BodyInit | undefined;
+  if (init.raw) { headers['content-type'] = init.raw.type || 'image/jpeg'; body = init.raw; }
+  else if (init.body !== undefined) { headers['content-type'] = 'application/json'; body = JSON.stringify(init.body); }
+  let res: Response;
+  try {
+    res = await fetch('/api' + path, { method: init.method ?? (body ? 'POST' : 'GET'), headers, body });
+  } catch {
+    throw new ApiError(0, 'network');
+  }
+  if (res.status === 401 && !retried) {
+    token = null; store(null);
+    await authenticate(true);
+    return api<T>(path, init, true);
+  }
+  const data = res.headers.get('content-type')?.includes('json') ? await res.json().catch(() => ({})) : {};
+  if (!res.ok) throw new ApiError(res.status, data.error ?? 'server', data);
+  return data as T;
+}
+
+/** Картинка чека с авторизацией → objectURL. */
+export async function imageUrl(path: string): Promise<string> {
+  const session = await authenticate();
+  const res = await fetch('/api' + path, { headers: { authorization: 'Bearer ' + session } });
+  if (!res.ok) throw new ApiError(res.status, 'image');
+  return URL.createObjectURL(await res.blob());
+}
+
+export const newKey = () => crypto.randomUUID?.() ?? 'xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx'.replace(/x/g, () => (Math.random() * 16 | 0).toString(16));
