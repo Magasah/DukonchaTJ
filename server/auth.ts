@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
-export type TelegramUser = { id: string; username: string; firstName: string; lastName: string; photoUrl: string; languageCode: string };
+export type TelegramUser = { id: string; username: string; firstName: string; lastName: string; photoUrl: string; languageCode: string; isPremium: boolean };
 
 /** Проверка подписи Telegram initData (https://core.telegram.org/bots/webapps#validating-data-received-via-the-mini-app). */
 export function verifyInitData(initData: unknown, botToken: string, maxAgeSec = 86_400, now = Date.now()): TelegramUser | null {
@@ -23,7 +23,7 @@ export function verifyInitData(initData: unknown, botToken: string, maxAgeSec = 
     const photo = text(user.photo_url, 512);
     return {
       id: String(user.id), username: text(user.username, 32), firstName: text(user.first_name, 64), lastName: text(user.last_name, 64),
-      photoUrl: /^https:\/\/([a-z0-9-]+\.)*(telegram\.org|t\.me)\//i.test(photo) ? photo : '', languageCode: text(user.language_code, 8),
+      photoUrl: /^https:\/\/([a-z0-9-]+\.)*(telegram\.org|t\.me)\//i.test(photo) ? photo : '', languageCode: text(user.language_code, 8), isPremium: user.is_premium === true,
     };
   } catch {
     return null;

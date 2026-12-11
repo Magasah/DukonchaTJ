@@ -17,13 +17,16 @@ export async function setup() {
   await reset.end();
   const db: Db = createPool(url);
   await migrate(db);
-  await db.query("UPDATE payment_methods SET enabled=true, details='+992 900 00 00 01', recipient='Тест', app_link='https://pay.example.tj/?s={amount}' WHERE id='alif'");
+  await db.query("UPDATE payment_methods SET status='active', details='+992 900 00 00 01', recipient='Тест', app_link='https://pay.example.tj/?s={amount}' WHERE id IN ('alif','dc')");
   const events: string[] = [];
   const notifier: Notifier = {
     async topupSubmitted(id) { events.push('topup:' + id); },
     async topupReviewed(id) { events.push('reviewed:' + id); },
     async orderCreated(id) { events.push('order:' + id); },
     async orderUpdated(id) { events.push('updated:' + id); },
+    async supportMessage(id) { events.push('support:' + id); },
+    async supportReply(userId) { events.push('reply:' + userId); },
+    async balanceAdjusted(userId, amount) { events.push(`adjust:${userId}:${amount}`); },
   };
   const config = loadConfig({ DATABASE_URL: url, BOT_TOKEN, ADMIN_IDS: ADMIN, SESSION_SECRET: 'x'.repeat(40), NODE_ENV: 'test' });
   const server = createApp(db, config, notifier).listen(0, '127.0.0.1');

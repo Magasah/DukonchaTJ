@@ -4,6 +4,9 @@ export type Notifier = {
   topupReviewed(topupId: string): Promise<void>;
   orderCreated(orderId: number): Promise<void>;
   orderUpdated(orderId: number): Promise<void>;
+  supportMessage(ticketId: number, text: string): Promise<void>;   // админу: новый вопрос
+  supportReply(userId: string, text: string): Promise<void>;        // пользователю: ответ оператора
+  balanceAdjusted(userId: string, amount: number, note: string): Promise<void>;
 };
 
 export const logNotifier: Notifier = {
@@ -11,6 +14,9 @@ export const logNotifier: Notifier = {
   async topupReviewed(id) { console.log('[notify] topup reviewed', id); },
   async orderCreated(id) { console.log('[notify] order created', id); },
   async orderUpdated(id) { console.log('[notify] order updated', id); },
+  async supportMessage(id) { console.log('[notify] support message in ticket', id); },
+  async supportReply(userId) { console.log('[notify] support reply to', userId); },
+  async balanceAdjusted(userId, amount) { console.log('[notify] balance adjusted', userId, amount); },
 };
 
 /** Уведомление не должно ломать операцию с деньгами: ошибки только логируем. */

@@ -6,6 +6,7 @@ import type { Db } from './db.ts';
 import { esc, tjs } from './money.ts';
 import { safe, type Notifier } from './notify.ts';
 import { balance, reviewTopup, setOrderStatus, AppError } from './store.ts';
+import { adminReply } from './features.ts';
 
 const rejectReasons: Record<string, string> = {
   nofunds: 'Деньги не поступили',
@@ -40,7 +41,7 @@ export function createBot(db: Db, config: Config): BotHandle {
     const head = t.status === 'pending' ? '💳 <b>Новое пополнение — проверьте чек</b>'
       : t.status === 'approved' ? '✅ <b>Пополнение зачислено</b>' : '❌ <b>Пополнение отклонено</b>';
     const text = [head, '',
-      `Сумма: <b>${tjs(t.amount)}</b>`,
+      `Должно прийти: <b>${tjs(t.pay_amount)}</b>${t.fee ? ` (на баланс ${tjs(t.amount)} + комиссия ${tjs(t.fee)})` : ''}`,
       `Способ: ${esc(t.method_name)} (${esc(t.details)})`,
       `Покупатель: ${who(t)}`,
       `Заявка: <code>${t.id.slice(0, 8)}</code>`,
@@ -83,7 +84,7 @@ export function createBot(db: Db, config: Config): BotHandle {
     }));
   }
 
-  async function remember(entity: 'topup' | 'order', id: string, chatId: number | string, messageId: number, isPhoto: boolean) {
+  async function remember(entity: 'topup' | 'order' | 'ticket', id: string, chatId: number | string, messageId: number, isPhoto: boolean) {
     await db.query(`INSERT INTO admin_messages VALUES ($1,$2,$3,$4,$5) ON CONFLICT (entity, entity_id, chat_id) DO UPDATE SET message_id=$4, is_photo=$5`,
       [entity, id, chatId, messageId, isPhoto]);
   }
@@ -128,6 +129,22 @@ export function createBot(db: Db, config: Config): BotHandle {
         await remember('order', String(id), chat, sent.message_id, false);
       }));
     },
+    async supportMessage(ticketId, text) {
+      const t = (await db.query('SELECT t.user_id, u.first_name, u.username FROM support_tickets t JOIN users u ON u.id=t.user_id WHERE t.id=$1', [ticketId])).rows[0];
+      if (!t) return;
+      const card = `💬 <b>Поддержка · чат №${ticketId}</b>\n${who(t)}\n\n${esc(text.slice(0, 1000))}\n\n<i>Ответьте реплаем на это сообщение или откройте чат.</i>`;
+      await Promise.all(admins.map(async (chat) => {
+        const sent = await bot.api.sendMessage(chat, card, { parse_mode: 'HTML', reply_markup: appButton('Открыть чат', `admin/chat/${ticketId}`) });
+        await remember('ticket', String(ticketId), chat, sent.message_id, false);
+      }));
+    },
+    async supportReply(userId, text) {
+      await tellUser(userId, `💬 <b>Ответ поддержки</b>\n\n${esc(text)}`, 'support');
+    },
+    async balanceAdjusted(userId, amount, note) {
+      const bal = await balance(db, userId);
+      await tellUser(userId, `${amount > 0 ? '🎁 Начислено' : '➖ Списано'} <b>${tjs(Math.abs(amount))}</b>\n${esc(note)}\nБаланс: <b>${tjs(bal)}</b>`, 'wallet');
+    },
     async orderUpdated(id) {
       const card = await orderCard(id);
       if (!card) return;
@@ -149,6 +166,21 @@ export function createBot(db: Db, config: Config): BotHandle {
   bot.command('admin', async (ctx) => {
     if (!isAdmin(ctx)) return;
     await ctx.reply('Панель управления', { reply_markup: appButton('⚙️ Админка', 'admin') });
+  });
+
+  // Админ ответил реплаем на уведомление поддержки → сообщение уходит пользователю в чат.
+  bot.on('message:text', async (ctx, next) => {
+    const replyTo = ctx.message.reply_to_message?.message_id;
+    if (!replyTo || !isAdmin(ctx)) return next();
+    const row = (await db.query("SELECT entity_id FROM admin_messages WHERE entity='ticket' AND chat_id=$1 AND message_id=$2", [ctx.chat.id, replyTo])).rows[0];
+    if (!row) return next();
+    try {
+      const userId = await adminReply(db, Number(row.entity_id), String(ctx.from.id), ctx.message.text);
+      await notifier.supportReply(userId, ctx.message.text.trim());
+      await ctx.reply('✅ Отправлено', { reply_parameters: { message_id: ctx.message.message_id } });
+    } catch (error) {
+      await ctx.reply(error instanceof AppError && error.code === 'closed' ? 'Чат уже закрыт' : 'Не удалось отправить');
+    }
   });
 
   /* ---------- кнопки админа ---------- */

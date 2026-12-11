@@ -15,11 +15,11 @@ export class AppError extends Error {
 
 /* ---------- пользователи и баланс ---------- */
 
-export async function upsertUser(db: Db, u: { id: string; username: string; firstName: string; lastName: string; photoUrl: string }) {
+export async function upsertUser(db: Db, u: { id: string; username: string; firstName: string; lastName: string; photoUrl: string; languageCode?: string; isPremium?: boolean }) {
   await db.query(
-    `INSERT INTO users (id, username, first_name, last_name, photo_url) VALUES ($1,$2,$3,$4,$5)
-     ON CONFLICT (id) DO UPDATE SET username=$2, first_name=$3, last_name=$4, photo_url=$5, seen_at=now()`,
-    [u.id, u.username, u.firstName, u.lastName, u.photoUrl]);
+    `INSERT INTO users (id, username, first_name, last_name, photo_url, language_code, is_premium, lang) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+     ON CONFLICT (id) DO UPDATE SET username=$2, first_name=$3, last_name=$4, photo_url=$5, language_code=$6, is_premium=$7, seen_at=now()`,
+    [u.id, u.username, u.firstName, u.lastName, u.photoUrl, u.languageCode ?? '', !!u.isPremium, u.languageCode === 'tg' ? 'tj' : 'ru']);
 }
 
 /** Блокировка строки пользователя: все денежные операции одного человека идут строго по очереди. */
@@ -54,12 +54,19 @@ export async function savePricing(db: Db, value: Omit<Pricing, 'version'>, expec
 
 /* ---------- реквизиты ---------- */
 
-export type Method = { id: string; name: string; logo: string; details: string; recipient: string; app_link: string; note: string; enabled: boolean; position: number };
+export type Method = {
+  id: string; name: string; logo: string; details: string; recipient: string; app_link: string; note: string;
+  status: 'active' | 'paused' | 'hidden'; fee_bps: number; min_amount: number; paused_text: string; position: number;
+};
 
-export async function methods(q: Db | Tx, onlyEnabled = true): Promise<Method[]> {
-  const { rows } = await q.query(`SELECT * FROM payment_methods ${onlyEnabled ? 'WHERE enabled' : ''} ORDER BY position, id`);
+/** Для покупателя — все, кроме скрытых (приостановленные показываем серыми). Для админа — все. */
+export async function methods(q: Db | Tx, forBuyer = true): Promise<Method[]> {
+  const { rows } = await q.query(`SELECT * FROM payment_methods ${forBuyer ? "WHERE status <> 'hidden'" : ''} ORDER BY position, id`);
   return rows;
 }
+
+/** Комиссия банка на пополнение: 1% (100 bps) со 100 TJS = 1 TJS, с 10 TJS = 0,10 TJS. Округление вверх. */
+export const topupFee = (amount: number, feeBps: number) => Math.ceil(amount * feeBps / 10_000);
 
 export function appLink(link: string, amount: number): string {
   if (!link) return '';
@@ -69,7 +76,7 @@ export function appLink(link: string, amount: number): string {
 
 /* ---------- пополнение ---------- */
 
-const topupFields = `id, amount, method_id, method_name, details, recipient, status, reason, created_at, submitted_at, reviewed_at,
+const topupFields = `id, amount, fee, pay_amount, method_id, method_name, details, recipient, status, reason, created_at, submitted_at, reviewed_at,
   (receipt IS NOT NULL) AS has_receipt, (SELECT logo FROM payment_methods m WHERE m.id = method_id) AS logo`;
 
 export async function openTopup(q: Db | Tx, userId: string) {
@@ -87,12 +94,15 @@ export async function createTopup(db: Db, userId: string, amount: number, method
     if (open?.status === 'pending') throw new AppError(409, 'topup_pending');
     // Старый черновик (не отправили чек) заменяем новым — человек передумал с суммой/банком.
     if (open) await client.query("UPDATE topups SET status='expired' WHERE id=$1 AND status='draft'", [open.id]);
-    const method = (await client.query('SELECT * FROM payment_methods WHERE id=$1 AND enabled', [methodId])).rows[0] as Method | undefined;
+    const method = (await client.query("SELECT * FROM payment_methods WHERE id=$1 AND status <> 'hidden'", [methodId])).rows[0] as Method | undefined;
     if (!method) throw new AppError(400, 'method');
+    if (method.status === 'paused') throw new AppError(409, 'method_paused');
+    if (amount < method.min_amount) throw new AppError(400, 'min_amount', { min: method.min_amount });
+    const fee = topupFee(amount, method.fee_bps);
     const { rows } = await client.query(
-      `INSERT INTO topups (id, user_id, amount, method_id, method_name, details, recipient, status, request_key)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,'draft',$8) RETURNING ${topupFields}`,
-      [randomUUID(), userId, amount, method.id, method.name, method.details, method.recipient, requestKey]);
+      `INSERT INTO topups (id, user_id, amount, fee, pay_amount, method_id, method_name, details, recipient, status, request_key)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'draft',$10) RETURNING ${topupFields}`,
+      [randomUUID(), userId, amount, fee, amount + fee, method.id, method.name, method.details, method.recipient, requestKey]);
     return rows[0];
   });
 }
@@ -203,9 +213,24 @@ export async function userOrders(db: Db, userId: string) {
   return (await db.query(`SELECT ${orderFields} FROM orders WHERE user_id=$1 ORDER BY id DESC LIMIT 100`, [userId])).rows;
 }
 
+/** Ручная корректировка баланса админом (бонус, компенсация, списание). Баланс не уходит в минус. */
+export async function adjustBalance(db: Db, userId: string, adminId: string, amount: number, note: string, requestKey: string) {
+  if (!Number.isSafeInteger(amount) || amount === 0 || Math.abs(amount) > 100_000_000) throw new AppError(400, 'amount');
+  if (!note.trim()) throw new AppError(400, 'note');
+  return tx(db, async (client) => {
+    await lockUser(client, userId, true);
+    const same = await client.query('SELECT id FROM ledger WHERE request_key=$1', [requestKey]);
+    if (same.rows[0]) return { replay: true, balance: await balance(client, userId) };
+    if (amount < 0 && (await balance(client, userId)) + amount < 0) throw new AppError(402, 'balance');
+    await client.query("INSERT INTO ledger (user_id, amount, kind, note, created_by, request_key) VALUES ($1,$2,'adjust',$3,$4,$5)",
+      [userId, amount, note.trim().slice(0, 200), adminId, requestKey]);
+    return { replay: false, balance: await balance(client, userId) };
+  });
+}
+
 export async function history(db: Db, userId: string) {
   return (await db.query(
-    `SELECT l.id, l.amount, l.kind, l.created_at, o.title, t.method_name FROM ledger l
+    `SELECT l.id, l.amount, l.kind, l.note, l.created_at, o.title, t.method_name FROM ledger l
      LEFT JOIN orders o ON o.id=l.order_id LEFT JOIN topups t ON t.id=l.topup_id
      WHERE l.user_id=$1 ORDER BY l.id DESC LIMIT 100`, [userId])).rows;
 }
