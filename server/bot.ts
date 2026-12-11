@@ -1,0 +1,230 @@
+import { Bot, InlineKeyboard, InputFile, webhookCallback, type Context } from 'grammy';
+import { createHash } from 'node:crypto';
+import express, { type Express } from 'express';
+import type { Config } from './config.ts';
+import type { Db } from './db.ts';
+import { esc, tjs } from './money.ts';
+import { safe, type Notifier } from './notify.ts';
+import { balance, reviewTopup, setOrderStatus, AppError } from './store.ts';
+
+const rejectReasons: Record<string, string> = {
+  nofunds: 'Деньги не поступили',
+  amount: 'Сумма не совпадает с заявкой',
+  fake: 'Чек недействителен',
+  dup: 'Этот чек уже использован',
+};
+const cancelReasons: Record<string, string> = {
+  stock: 'Временно нет в наличии',
+  recipient: 'Неверный получатель',
+  other: 'Отменено продавцом',
+};
+const statusText: Record<string, string> = { paid: '🟡 Оплачен, ждёт', processing: '🔵 В работе', done: '✅ Выполнен', cancelled: '❌ Отменён' };
+const kindIcon: Record<string, string> = { stars: '⭐️', premium: '💎', steam: '🎮' };
+
+export type BotHandle = { notifier: Notifier; mount(app: Express): void; start(): Promise<void>; stop(): Promise<void> };
+
+export function createBot(db: Db, config: Config): BotHandle {
+  const bot = new Bot(config.botToken);
+  const admins = [...config.adminIds];
+  const isAdmin = (ctx: Context) => !!ctx.from && config.adminIds.has(String(ctx.from.id));
+  const webhookSecret = createHash('sha256').update('wh:' + config.sessionSecret).digest('hex').slice(0, 48);
+  const appButton = (text: string, path = '') => new InlineKeyboard().webApp(text, config.publicUrl + '/' + path);
+
+  /* ---------- тексты ---------- */
+  const who = (u: { first_name?: string; username?: string; user_id?: string }) =>
+    `${esc(u.first_name || 'Без имени')}${u.username ? ' @' + esc(u.username) : ''} · <code>${esc(u.user_id)}</code>`;
+
+  async function topupCard(id: string) {
+    const t = (await db.query(`SELECT t.*, u.first_name, u.username FROM topups t JOIN users u ON u.id=t.user_id WHERE t.id=$1`, [id])).rows[0];
+    if (!t) return null;
+    const head = t.status === 'pending' ? '💳 <b>Новое пополнение — проверьте чек</b>'
+      : t.status === 'approved' ? '✅ <b>Пополнение зачислено</b>' : '❌ <b>Пополнение отклонено</b>';
+    const text = [head, '',
+      `Сумма: <b>${tjs(t.amount)}</b>`,
+      `Способ: ${esc(t.method_name)} (${esc(t.details)})`,
+      `Покупатель: ${who(t)}`,
+      `Заявка: <code>${t.id.slice(0, 8)}</code>`,
+      t.reason ? `Причина: ${esc(t.reason)}` : '',
+    ].filter(Boolean).join('\n');
+    const keyboard = t.status === 'pending'
+      ? new InlineKeyboard().text(`✅ Зачислить ${tjs(t.amount)}`, `ta:${t.id}`).row().text('❌ Отклонить', `tr:${t.id}`)
+      : undefined;
+    return { t, text, keyboard };
+  }
+
+  async function orderCard(id: number) {
+    const o = (await db.query(`SELECT o.*, u.first_name, u.username FROM orders o JOIN users u ON u.id=o.user_id WHERE o.id=$1`, [id])).rows[0];
+    if (!o) return null;
+    const recipient = o.kind === 'steam' ? `Логин Steam: <code>${esc(o.recipient)}</code>` : `Получатель: <code>@${esc(o.recipient)}</code>`;
+    const text = [
+      `${kindIcon[o.kind]} <b>Заказ №${o.id}</b> · ${statusText[o.status]}`, '',
+      `<b>${esc(o.title)}</b>`, recipient,
+      `Оплачено: <b>${tjs(o.price)}</b> · закупка ${tjs(o.cost)} · прибыль ${tjs(o.profit)}`,
+      `Покупатель: ${who(o)}`,
+      o.cancel_reason ? `Причина: ${esc(o.cancel_reason)}` : '',
+    ].filter(Boolean).join('\n');
+    const keyboard = new InlineKeyboard();
+    if (o.status === 'paid') keyboard.text('🔵 Взял в работу', `op:${o.id}`).row();
+    if (['paid', 'processing'].includes(o.status)) keyboard.text('✅ Выполнен', `od:${o.id}`).text('❌ Отменить', `oc:${o.id}`);
+    return { o, text, keyboard: ['paid', 'processing'].includes(o.status) ? keyboard : undefined };
+  }
+
+  /** Обновить карточку у всех админов (после решения одного из них). */
+  async function refreshAdminCards(entity: 'topup' | 'order', id: string, card: { text: string; keyboard?: InlineKeyboard }) {
+    const { rows } = await db.query('SELECT chat_id, message_id, is_photo FROM admin_messages WHERE entity=$1 AND entity_id=$2', [entity, id]);
+    await Promise.all(rows.map(async (m) => {
+      const options = { parse_mode: 'HTML' as const, reply_markup: card.keyboard ?? new InlineKeyboard() };
+      try {
+        if (m.is_photo) await bot.api.editMessageCaption(m.chat_id, m.message_id, { caption: card.text, ...options });
+        else await bot.api.editMessageText(m.chat_id, m.message_id, card.text, options);
+      } catch (error) {
+        if (!String((error as Error).message).includes('message is not modified')) throw error;
+      }
+    }));
+  }
+
+  async function remember(entity: 'topup' | 'order', id: string, chatId: number | string, messageId: number, isPhoto: boolean) {
+    await db.query(`INSERT INTO admin_messages VALUES ($1,$2,$3,$4,$5) ON CONFLICT (entity, entity_id, chat_id) DO UPDATE SET message_id=$4, is_photo=$5`,
+      [entity, id, chatId, messageId, isPhoto]);
+  }
+
+  async function tellUser(userId: string, text: string, path = '') {
+    try {
+      await bot.api.sendMessage(userId, text, { parse_mode: 'HTML', reply_markup: appButton('Открыть Дӯконча', path) });
+    } catch (error) {
+      console.warn('user not reachable', userId, (error as Error).message);
+    }
+  }
+
+  /* ---------- уведомления ---------- */
+  const notifier: Notifier = {
+    async topupSubmitted(id) {
+      const card = await topupCard(id);
+      if (!card) return;
+      const receipt = (await db.query('SELECT receipt FROM topups WHERE id=$1', [id])).rows[0]?.receipt as Buffer | undefined;
+      await Promise.all(admins.map(async (chat) => {
+        const sent = receipt
+          ? await bot.api.sendPhoto(chat, new InputFile(receipt, 'receipt.webp'), { caption: card.text, parse_mode: 'HTML', reply_markup: card.keyboard })
+          : await bot.api.sendMessage(chat, card.text, { parse_mode: 'HTML', reply_markup: card.keyboard });
+        await remember('topup', id, chat, sent.message_id, !!receipt);
+      }));
+    },
+    async topupReviewed(id) {
+      const card = await topupCard(id);
+      if (!card) return;
+      await refreshAdminCards('topup', id, card);
+      if (card.t.status === 'approved') {
+        const bal = await balance(db, card.t.user_id);
+        await tellUser(card.t.user_id, `✅ Баланс пополнен на <b>${tjs(card.t.amount)}</b>\nТеперь на балансе: <b>${tjs(bal)}</b>`, '');
+      } else if (card.t.status === 'rejected') {
+        await tellUser(card.t.user_id, `❌ Пополнение на ${tjs(card.t.amount)} не подтверждено.\nПричина: ${esc(card.t.reason)}\n\nЕсли это ошибка — напишите в поддержку.`, 'wallet');
+      }
+    },
+    async orderCreated(id) {
+      const card = await orderCard(id);
+      if (!card) return;
+      await Promise.all(admins.map(async (chat) => {
+        const sent = await bot.api.sendMessage(chat, card.text, { parse_mode: 'HTML', reply_markup: card.keyboard });
+        await remember('order', String(id), chat, sent.message_id, false);
+      }));
+    },
+    async orderUpdated(id) {
+      const card = await orderCard(id);
+      if (!card) return;
+      await refreshAdminCards('order', String(id), card);
+      const o = card.o;
+      if (o.status === 'processing') await tellUser(o.user_id, `🔵 Заказ №${o.id} взят в работу\n${esc(o.title)}`, `order/${o.id}`);
+      if (o.status === 'done') await tellUser(o.user_id, `✅ Заказ №${o.id} выполнен!\n${esc(o.title)}\n\nСпасибо за покупку 🙌`, `order/${o.id}`);
+      if (o.status === 'cancelled') await tellUser(o.user_id, `❌ Заказ №${o.id} отменён: ${esc(o.cancel_reason)}\n${tjs(o.price)} вернулись на баланс.`, `order/${o.id}`);
+    },
+  };
+
+  /* ---------- команды ---------- */
+  bot.command('start', async (ctx) => {
+    if (ctx.chat.type !== 'private') return;
+    await ctx.reply(
+      '<b>Дӯконча</b> — Telegram Stars, Premium и пополнение Steam.\n\nПополните баланс переводом с карты или кошелька, а заказ мы выполним быстро и вручную.',
+      { parse_mode: 'HTML', reply_markup: appButton('🛍 Открыть магазин') });
+  });
+  bot.command('admin', async (ctx) => {
+    if (!isAdmin(ctx)) return;
+    await ctx.reply('Панель управления', { reply_markup: appButton('⚙️ Админка', 'admin') });
+  });
+
+  /* ---------- кнопки админа ---------- */
+  bot.on('callback_query:data', async (ctx) => {
+    if (!isAdmin(ctx)) return ctx.answerCallbackQuery({ text: 'Нет доступа', show_alert: true });
+    const [action, id, code] = ctx.callbackQuery.data.split(':');
+    const adminId = String(ctx.from.id);
+    try {
+      if (action === 'ta') {
+        const r = await reviewTopup(db, id, adminId, 'approved');
+        await ctx.answerCallbackQuery({ text: r.changed ? 'Зачислено ✅' : 'Уже обработано: ' + r.status });
+        await notifier.topupReviewed(id);
+      } else if (action === 'tr') {
+        const kb = new InlineKeyboard();
+        for (const [key, label] of Object.entries(rejectReasons)) kb.text(label, `tx:${id}:${key}`).row();
+        kb.text('↩️ Назад', `tb:${id}`);
+        await ctx.editMessageReplyMarkup({ reply_markup: kb });
+        await ctx.answerCallbackQuery();
+      } else if (action === 'tb') {
+        const card = await topupCard(id);
+        if (card) await ctx.editMessageReplyMarkup({ reply_markup: card.keyboard ?? new InlineKeyboard() });
+        await ctx.answerCallbackQuery();
+      } else if (action === 'tx' && rejectReasons[code]) {
+        const r = await reviewTopup(db, id, adminId, 'rejected', rejectReasons[code]);
+        await ctx.answerCallbackQuery({ text: r.changed ? 'Отклонено' : 'Уже обработано: ' + r.status });
+        await notifier.topupReviewed(id);
+      } else if (action === 'op' || action === 'od') {
+        const r = await setOrderStatus(db, Number(id), adminId, action === 'op' ? 'processing' : 'done');
+        await ctx.answerCallbackQuery({ text: r.changed ? 'Готово' : 'Статус уже: ' + r.status });
+        await notifier.orderUpdated(Number(id));
+      } else if (action === 'oc') {
+        const kb = new InlineKeyboard();
+        for (const [key, label] of Object.entries(cancelReasons)) kb.text(`${label} (вернуть деньги)`, `ox:${id}:${key}`).row();
+        kb.text('↩️ Назад', `ob:${id}`);
+        await ctx.editMessageReplyMarkup({ reply_markup: kb });
+        await ctx.answerCallbackQuery();
+      } else if (action === 'ob') {
+        const card = await orderCard(Number(id));
+        if (card) await ctx.editMessageReplyMarkup({ reply_markup: card.keyboard ?? new InlineKeyboard() });
+        await ctx.answerCallbackQuery();
+      } else if (action === 'ox' && cancelReasons[code]) {
+        const r = await setOrderStatus(db, Number(id), adminId, 'cancelled', cancelReasons[code]);
+        await ctx.answerCallbackQuery({ text: r.changed ? 'Отменено, деньги возвращены' : 'Статус уже: ' + r.status });
+        await notifier.orderUpdated(Number(id));
+      } else {
+        await ctx.answerCallbackQuery();
+      }
+    } catch (error) {
+      console.error('callback failed', (error as Error).message);
+      await ctx.answerCallbackQuery({ text: error instanceof AppError ? 'Ошибка: ' + error.code : 'Ошибка, попробуйте ещё раз', show_alert: true }).catch(() => {});
+    }
+  });
+
+  bot.catch((error) => console.error('bot error:', error.message));
+
+  const useWebhook = config.production && config.publicUrl.startsWith('https://');
+  return {
+    notifier,
+    mount(app) {
+      if (useWebhook) app.post('/tg/webhook', express.json({ limit: '1mb' }), webhookCallback(bot, 'express', { secretToken: webhookSecret }));
+    },
+    async start() {
+      await bot.init();
+      if (config.publicUrl.startsWith('https://')) {
+        safe(bot.api.setChatMenuButton({ menu_button: { type: 'web_app', text: 'Магазин', web_app: { url: config.publicUrl } } }).then(() => {}));
+      }
+      await bot.api.setMyCommands([{ command: 'start', description: 'Открыть магазин' }]);
+      if (useWebhook) {
+        await bot.api.setWebhook(config.publicUrl + '/tg/webhook', { secret_token: webhookSecret, allowed_updates: ['message', 'callback_query'], drop_pending_updates: false });
+        console.log('bot: webhook', config.publicUrl + '/tg/webhook');
+      } else {
+        await bot.api.deleteWebhook();
+        void bot.start({ allowed_updates: ['message', 'callback_query'], onStart: (me) => console.log('bot: polling as @' + me.username) });
+      }
+    },
+    async stop() { if (!useWebhook) await bot.stop(); },
+  };
+}
+

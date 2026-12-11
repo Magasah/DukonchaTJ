@@ -1,0 +1,216 @@
+import { randomUUID } from 'node:crypto';
+import type { Db, Tx } from './db.ts';
+import { tx } from './db.ts';
+import { defaultPricing, quote, type Kind, type Pricing } from './pricing.ts';
+
+export class AppError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly extra: Record<string, unknown>;
+  constructor(status: number, code: string, extra: Record<string, unknown> = {}) {
+    super(code);
+    this.status = status; this.code = code; this.extra = extra;
+  }
+}
+
+/* ---------- пользователи и баланс ---------- */
+
+export async function upsertUser(db: Db, u: { id: string; username: string; firstName: string; lastName: string; photoUrl: string }) {
+  await db.query(
+    `INSERT INTO users (id, username, first_name, last_name, photo_url) VALUES ($1,$2,$3,$4,$5)
+     ON CONFLICT (id) DO UPDATE SET username=$2, first_name=$3, last_name=$4, photo_url=$5, seen_at=now()`,
+    [u.id, u.username, u.firstName, u.lastName, u.photoUrl]);
+}
+
+/** Блокировка строки пользователя: все денежные операции одного человека идут строго по очереди. */
+async function lockUser(client: Tx, userId: string, byAdmin = false) {
+  const row = await client.query('SELECT blocked FROM users WHERE id=$1 FOR UPDATE', [userId]);
+  if (!row.rowCount) throw new AppError(404, 'user');
+  if (row.rows[0].blocked && !byAdmin) throw new AppError(403, 'blocked');
+}
+
+export async function balance(q: Db | Tx, userId: string): Promise<number> {
+  const { rows } = await q.query('SELECT COALESCE(SUM(amount),0)::int AS b FROM ledger WHERE user_id=$1', [userId]);
+  return rows[0].b;
+}
+
+/* ---------- настройки и цены ---------- */
+
+export async function getPricing(q: Db | Tx): Promise<Pricing> {
+  const { rows } = await q.query("SELECT value, version FROM settings WHERE key='pricing'");
+  return rows[0] ? { ...defaultPricing, ...rows[0].value, version: rows[0].version } : defaultPricing;
+}
+
+export async function savePricing(db: Db, value: Omit<Pricing, 'version'>, expectedVersion: number): Promise<Pricing> {
+  return tx(db, async (client) => {
+    const current = await getPricing(client);
+    if (current.version !== expectedVersion) throw new AppError(409, 'conflict');
+    const { rows } = await client.query(
+      `INSERT INTO settings (key, value, version) VALUES ('pricing', $1, 2)
+       ON CONFLICT (key) DO UPDATE SET value=$1, version=settings.version+1, updated_at=now() RETURNING version`, [value]);
+    return { ...value, version: rows[0].version };
+  });
+}
+
+/* ---------- реквизиты ---------- */
+
+export type Method = { id: string; name: string; logo: string; details: string; recipient: string; app_link: string; note: string; enabled: boolean; position: number };
+
+export async function methods(q: Db | Tx, onlyEnabled = true): Promise<Method[]> {
+  const { rows } = await q.query(`SELECT * FROM payment_methods ${onlyEnabled ? 'WHERE enabled' : ''} ORDER BY position, id`);
+  return rows;
+}
+
+export function appLink(link: string, amount: number): string {
+  if (!link) return '';
+  const value = `${Math.floor(amount / 100)}.${String(amount % 100).padStart(2, '0')}`;
+  return link.replaceAll('{amount}', value);
+}
+
+/* ---------- пополнение ---------- */
+
+const topupFields = 'id, amount, method_id, method_name, details, recipient, status, reason, created_at, submitted_at, reviewed_at, (receipt IS NOT NULL) AS has_receipt';
+
+export async function openTopup(q: Db | Tx, userId: string) {
+  const { rows } = await q.query(`SELECT ${topupFields} FROM topups WHERE user_id=$1 AND status IN ('draft','pending')`, [userId]);
+  return rows[0] ?? null;
+}
+
+export async function createTopup(db: Db, userId: string, amount: number, methodId: string, requestKey: string) {
+  if (!Number.isSafeInteger(amount) || amount < 100 || amount > 100_000_000) throw new AppError(400, 'amount');
+  return tx(db, async (client) => {
+    await lockUser(client, userId);
+    const same = await client.query(`SELECT ${topupFields} FROM topups WHERE user_id=$1 AND request_key=$2`, [userId, requestKey]);
+    if (same.rows[0]) return same.rows[0];
+    const open = await openTopup(client, userId);
+    if (open?.status === 'pending') throw new AppError(409, 'topup_pending');
+    // Старый черновик (не отправили чек) заменяем новым — человек передумал с суммой/банком.
+    if (open) await client.query("UPDATE topups SET status='expired' WHERE id=$1 AND status='draft'", [open.id]);
+    const method = (await client.query('SELECT * FROM payment_methods WHERE id=$1 AND enabled', [methodId])).rows[0] as Method | undefined;
+    if (!method) throw new AppError(400, 'method');
+    const { rows } = await client.query(
+      `INSERT INTO topups (id, user_id, amount, method_id, method_name, details, recipient, status, request_key)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,'draft',$8) RETURNING ${topupFields}`,
+      [randomUUID(), userId, amount, method.id, method.name, method.details, method.recipient, requestKey]);
+    return rows[0];
+  });
+}
+
+export async function cancelDraft(db: Db, userId: string, topupId: string) {
+  const { rowCount } = await db.query("UPDATE topups SET status='expired' WHERE id=$1 AND user_id=$2 AND status='draft'", [topupId, userId]);
+  if (!rowCount) throw new AppError(409, 'state');
+}
+
+export async function attachReceipt(db: Db, userId: string, topupId: string, image: Buffer) {
+  const { rows } = await db.query(
+    `UPDATE topups SET receipt=$3, status='pending', submitted_at=now()
+     WHERE id=$1 AND user_id=$2 AND status='draft' RETURNING ${topupFields}`, [topupId, userId, image]);
+  if (!rows[0]) {
+    const current = await db.query('SELECT status FROM topups WHERE id=$1 AND user_id=$2', [topupId, userId]);
+    if (current.rows[0]?.status === 'pending') return (await openTopup(db, userId));  // повтор после сворачивания — уже отправлено
+    throw new AppError(409, 'state');
+  }
+  return rows[0];
+}
+
+/** Решение админа. Атомарно: статус меняется один раз, деньги зачисляются один раз. */
+export async function reviewTopup(db: Db, topupId: string, adminId: string, decision: 'approved' | 'rejected', reason = '') {
+  return tx(db, async (client) => {
+    const found = await client.query('SELECT user_id FROM topups WHERE id=$1', [topupId]);
+    if (!found.rows[0]) throw new AppError(404, 'missing');
+    await lockUser(client, found.rows[0].user_id, true);
+    const { rows } = await client.query(
+      `UPDATE topups SET status=$2, reason=$3, reviewed_by=$4, reviewed_at=now()
+       WHERE id=$1 AND status='pending' RETURNING id, user_id, amount, status`, [topupId, decision, reason.slice(0, 300), adminId]);
+    if (!rows[0]) {
+      const now = await client.query('SELECT status FROM topups WHERE id=$1', [topupId]);
+      return { changed: false, status: now.rows[0].status as string };
+    }
+    if (decision === 'approved') {
+      await client.query("INSERT INTO ledger (user_id, amount, kind, topup_id, created_by) VALUES ($1,$2,'topup',$3,$4)",
+        [rows[0].user_id, rows[0].amount, topupId, adminId]);
+    }
+    return { changed: true, status: decision as string };
+  });
+}
+
+/* ---------- заказы ---------- */
+
+const orderFields = 'id, kind, units, recipient, title, price, status, cancel_reason, created_at, updated_at';
+const titles: Record<Kind, (n: number) => string> = {
+  stars: (n) => `${n.toLocaleString('ru-RU')} Telegram Stars`,
+  premium: (n) => `Telegram Premium · ${n} мес.`,
+  steam: (n) => `Пополнение Steam · ${n.toLocaleString('ru-RU')} ₽`,
+};
+
+export function cleanRecipient(kind: Kind, raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const value = raw.trim().replace(/^@/, '').replace(/^https?:\/\/t\.me\//i, '');
+  if (kind === 'steam') return /^[A-Za-z0-9_.-]{2,64}$/.test(value) ? value : null;
+  return /^[A-Za-z][A-Za-z0-9_]{3,31}$/.test(value) ? value : null;
+}
+
+/** Создание заказа = списание с баланса в одной транзакции. Цена считается на сервере. */
+export async function createOrder(db: Db, userId: string, input: { kind: unknown; units: unknown; recipient: unknown; requestKey: string; expectedPrice?: unknown }) {
+  const kind = input.kind as Kind;
+  if (!['stars', 'premium', 'steam'].includes(kind)) throw new AppError(400, 'kind');
+  const units = input.units as number;
+  const recipient = cleanRecipient(kind, input.recipient);
+  if (!recipient) throw new AppError(400, 'recipient');
+  return tx(db, async (client) => {
+    await lockUser(client, userId);
+    const same = await client.query(`SELECT ${orderFields} FROM orders WHERE user_id=$1 AND request_key=$2`, [userId, input.requestKey]);
+    if (same.rows[0]) return { order: same.rows[0], replay: true };
+    const pricing = await getPricing(client);
+    const q = Number.isSafeInteger(units) ? quote(pricing, kind, units) : null;
+    if (!q) throw new AppError(400, 'units');
+    // Цена изменилась, пока человек смотрел на экран — показываем новую, ничего не списываем.
+    if (input.expectedPrice !== undefined && input.expectedPrice !== q.price) throw new AppError(409, 'price', { price: q.price });
+    const have = await balance(client, userId);
+    if (have < q.price) throw new AppError(402, 'balance', { price: q.price, balance: have, missing: q.price - have });
+    const { rows } = await client.query(
+      `INSERT INTO orders (user_id, kind, units, recipient, title, price, cost, bank_fee, profit, pricing_version, status, request_key)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'paid',$11) RETURNING ${orderFields}`,
+      [userId, kind, units, recipient, titles[kind](units), q.price, q.cost, q.bankFee, q.profit, q.version, input.requestKey]);
+    await client.query("INSERT INTO ledger (user_id, amount, kind, order_id) VALUES ($1,$2,'order',$3)", [userId, -q.price, rows[0].id]);
+    return { order: rows[0], replay: false };
+  });
+}
+
+const next: Record<string, string[]> = { paid: ['processing', 'done', 'cancelled'], processing: ['done', 'cancelled'], done: [], cancelled: [] };
+
+/** Смена статуса админом. Отмена = возврат денег на баланс (ровно один раз). */
+export async function setOrderStatus(db: Db, orderId: number, adminId: string, status: 'processing' | 'done' | 'cancelled', reason = '') {
+  return tx(db, async (client) => {
+    const found = await client.query('SELECT user_id FROM orders WHERE id=$1', [orderId]);
+    if (!found.rows[0]) throw new AppError(404, 'missing');
+    await lockUser(client, found.rows[0].user_id, true);
+    const order = (await client.query('SELECT * FROM orders WHERE id=$1', [orderId])).rows[0];
+    if (order.status === status) return { changed: false, status };
+    if (!next[order.status].includes(status)) return { changed: false, status: order.status as string };
+    await client.query('UPDATE orders SET status=$2, cancel_reason=$3, handled_by=$4, updated_at=now() WHERE id=$1',
+      [orderId, status, status === 'cancelled' ? reason.slice(0, 300) : order.cancel_reason, adminId]);
+    if (status === 'cancelled') {
+      await client.query("INSERT INTO ledger (user_id, amount, kind, order_id, created_by) VALUES ($1,$2,'refund',$3,$4)",
+        [order.user_id, order.price, orderId, adminId]);
+    }
+    return { changed: true, status: status as string };
+  });
+}
+
+export async function userOrders(db: Db, userId: string) {
+  return (await db.query(`SELECT ${orderFields} FROM orders WHERE user_id=$1 ORDER BY id DESC LIMIT 100`, [userId])).rows;
+}
+
+export async function history(db: Db, userId: string) {
+  return (await db.query(
+    `SELECT l.id, l.amount, l.kind, l.created_at, o.title, t.method_name FROM ledger l
+     LEFT JOIN orders o ON o.id=l.order_id LEFT JOIN topups t ON t.id=l.topup_id
+     WHERE l.user_id=$1 ORDER BY l.id DESC LIMIT 100`, [userId])).rows;
+}
+
+export async function userTopups(db: Db, userId: string) {
+  return (await db.query(`SELECT ${topupFields} FROM topups WHERE user_id=$1 AND status<>'expired' ORDER BY created_at DESC LIMIT 50`, [userId])).rows;
+}
+
+export { topupFields, orderFields };

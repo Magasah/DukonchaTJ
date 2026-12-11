@@ -2,8 +2,22 @@
 <html lang="ru">
   <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-    <title>Дӯконча / Dukoncha</title>
+    <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+    <meta name="color-scheme" content="light dark">
+    <link rel="icon" href="/Dukoncha-logo/favicon.svg">
+    <title>Дӯконча</title>
+    <script src="https://telegram.org/js/telegram-web-app.js?57"></script>
+    <script>
+      // Тема до загрузки React: без белой вспышки в тёмном Telegram.
+      (function () {
+        try {
+          var saved = localStorage.getItem('dk-theme');
+          var tg = /tgWebAppThemeParams=([^&]*)/.exec(location.hash);
+          var dark = saved === 'dark' || (saved !== 'light' && (tg ? /bg_color%22%3A%22%23[0-3]/i.test(tg[1]) : matchMedia('(prefers-color-scheme: dark)').matches));
+          document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+        } catch (e) { document.documentElement.dataset.theme = 'light'; }
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>
