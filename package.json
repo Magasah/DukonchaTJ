@@ -1,0 +1,33 @@
+{
+  "name": "dukoncha",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "tsc --noEmit && vite build",
+    "start": "node --env-file-if-exists=.env server/index.mjs",
+    "bot": "node --env-file-if-exists=.env server/bot.mjs",
+    "test": "node --test tests/api.test.mjs tests/accounts.test.mjs tests/stars.test.mjs tests/wallet.test.mjs tests/services.test.mjs",
+    "test:browser": "node tests/browser.mjs && node tests/settings.mjs && node tests/accounts.browser.mjs && node tests/navigation.browser.mjs && node tests/banks.browser.mjs && node tests/services.browser.mjs",
+    "start:local": "node server/local.mjs"
+  },
+  "dependencies": {
+    "@simplewebauthn/browser": "^14.2.0",
+    "@simplewebauthn/server": "^14.2.0",
+    "express": "^5.3.0",
+    "jose": "^6.3.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "sharp": "^0.35.6"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "playwright": "^1.65.2",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2"
+  }
+}

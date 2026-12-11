@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
+  <defs>
+    <linearGradient id="steamBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1e3854"/>
+      <stop offset="1" stop-color="#0e2439"/>
+    </linearGradient>
+  </defs>
+  <circle cx="12" cy="12" r="11" fill="url(#steamBg)"/>
+  <!-- Big Steam socket wheel -->
+  <circle cx="15.6" cy="9.1" r="3.05" fill="none" stroke="#ffffff" stroke-width="1.35"/>
+  <circle cx="15.6" cy="9.1" r="1.35" fill="#ffffff"/>
+  <!-- Chain / arm -->
+  <path d="M12.3 12.1 L8.4 15.05" stroke="#ffffff" stroke-width="1.25" stroke-linecap="round"/>
+  <!-- Small Steam clamp wheel with the diagonal notch -->
+  <circle cx="7.55" cy="15.65" r="2.4" fill="none" stroke="#ffffff" stroke-width="1.25"/>
+  <path d="M6.05 13.85 L9.05 17.45" stroke="#ffffff" stroke-width="1.25" stroke-linecap="round"/>
+</svg>
