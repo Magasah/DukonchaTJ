@@ -8,10 +8,12 @@ export { Icon };
 
 /* ---------- контекст приложения ---------- */
 export type Season = 'default' | 'winter' | 'spring' | 'summer' | 'autumn';
-export type AppConfig = { season: Season; effects: boolean; maintenance: boolean; maintenanceText: string; supportGreeting?: string };
+export type AppConfig = { season: Season; effects: boolean; maintenance: boolean; maintenanceText: string; supportGreeting?: string;
+  contacts?: { email: string; telegram: string; channel: string; instagram: string; tiktok: string } };
 export type Me = {
   user: { id: string; username: string; first_name: string; last_name: string; photo_url: string; lang: Lang; blocked: boolean; block_reason: string };
   balance: number; isAdmin: boolean; support: string; supportUnread: number; app: AppConfig; botUsername?: string;
+  needsTerms?: boolean; termsVersion?: number; pendingReview?: { id: number; title: string; kind: string; icon: string | null } | null;
   openTopup: { id: string; status: 'draft' | 'pending'; amount: number } | null;
 };
 export type Banner = { id: number; title: string; subtitle: string; image: string; link: string; is_ad: boolean; advertiser: string };
@@ -23,7 +25,7 @@ export function errorText(t: Dict, error: unknown): string {
   const code = error instanceof ApiError ? error.code : 'server';
   if (code === 'min_amount' && error instanceof ApiError) return t.minAmount.replace('{amount}', `${(error.data.min as number) / 100} TJS`);
   return ({ network: t.errNetwork, auth: t.errAuth, image: t.errImage, too_large: t.errImage, topup_pending: t.errPending, rate: t.errRate,
-    method_paused: t.methodPaused, maintenance: t.maintenanceTitle, blocked: t.blockedTitle } as Record<string, string>)[code] ?? t.errServer;
+    method_paused: t.methodPaused, maintenance: t.maintenanceTitle, blocked: t.blockedTitle, terms: t.termsTitle } as Record<string, string>)[code] ?? t.errServer;
 }
 
 /* ---------- экран ---------- */

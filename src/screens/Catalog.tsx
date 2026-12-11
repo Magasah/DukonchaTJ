@@ -7,12 +7,12 @@ import { Button, Card, Empty, ErrorState, Field, Group, Icon, Row, Screen, Skele
 import { Checkout } from './Checkout';
 
 /* ---------- типы и помощники ---------- */
-export type InputType = 'tg_username' | 'game_id' | 'tiktok' | 'steam_login' | 'none';
+export type InputType = 'tg_username' | 'game_id' | 'tiktok' | 'steam_login' | 'install_id' | 'none';
 export type Category = {
   id: string; title: string; title_tj: string; subtitle: string; subtitle_tj: string; description: string; icon: string;
   layout: 'packages' | 'listings'; input_type: InputType; input_label: string; input_hint: string; delivery: 'manual' | 'code'; redeem_url: string;
 };
-export type ShopItem = { id: number; category_id: string; title: string; title_tj: string; image: string; units: number | null; region: string; price: number; compare_at: number | null; stock: number | null };
+export type ShopItem = { id: number; category_id: string; section?: string; title: string; title_tj: string; image: string; units: number | null; region: string; price: number; compare_at: number | null; stock: number | null };
 export type Shop = { categories: Category[]; products: ShopItem[] };
 
 const inputOk: Record<InputType, (v: string) => boolean> = {
@@ -21,6 +21,7 @@ const inputOk: Record<InputType, (v: string) => boolean> = {
   tg_username: (v) => /^@?[A-Za-z][A-Za-z0-9_]{3,31}$/.test(v.trim()),
   tiktok: (v) => /^@?[A-Za-z0-9_.]{2,24}$/.test(v.trim()),
   steam_login: (v) => /^[A-Za-z0-9_.-]{2,64}$/.test(v.trim()),
+  install_id: (v) => /^[0-9a-fA-F]{32}$/.test(v.trim()),
 };
 const clean = (type: InputType, v: string) => type === 'none' ? '' : v.trim().replace(/^@/, '');
 const off = (price: number, was: number | null) => was && was > price ? Math.round((1 - price / was) * 100) : 0;
@@ -105,7 +106,7 @@ export function QuickBuy() {
         <div className="badges"><span className="pill-badge"><Icon name={cat?.delivery === 'code' ? 'tag' : 'clock'} size={14} />{cat?.delivery === 'code' ? t.deliveryCode : t.deliveryManual}</span></div>
       </div>
       {type !== 'none' && <Field label={label} value={input} onChange={setInput} inputMode={type === 'game_id' ? 'numeric' : 'text'}
-        prefix={<Icon name={type === 'game_id' ? 'gamepad' : 'at'} />} placeholder={type === 'game_id' ? '291757423' : 'username'}
+        prefix={<Icon name={type === 'game_id' || type === 'install_id' ? 'gamepad' : 'at'} />} placeholder={type === 'game_id' ? '291757423' : type === 'install_id' ? t.installHint : 'username'}
         aside={tab === 'stars' && me.user.username ? <button type="button" className="link-btn" onClick={() => setInput(me.user.username)}>{t.forMe}</button> : undefined}
         error={touched && !valid && t.inputError} hint={cat?.input_hint || undefined} />}
       <div className="options">{options.map((o) =>
@@ -141,20 +142,40 @@ export function CategoryScreen({ id }: { id: string }) {
       <div><h1 className="t-title">{title(cat)}</h1><span className="t-sub">{title({ title: cat.subtitle, title_tj: cat.subtitle_tj })}</span></div>
     </div>
     {cat.description && <span className="t-sub">{cat.description}</span>}
-    {cat.layout === 'listings'
-      ? <div className="listing-grid">{items.map((p) => <a key={p.id} className="listing" href={'#/p/' + p.id} onClick={() => haptic.tap()}>
-          <span className="listing-img"><img src={p.image} alt="" loading="lazy" />
-            {off(p.price, p.compare_at) > 0 && <span className="discount on-img">−{off(p.price, p.compare_at)}%</span>}
-            {p.stock === 1 && <span className="pill-badge on-img">{t.lastOne}</span>}</span>
-          <span className="listing-title">{title(p)}</span>
-          <Price price={p.price} was={p.compare_at} />
-        </a>)}</div>
+    {cat.layout === 'listings' || items.some((p) => p.units === null)
+      ? <SectionedGrid cat={cat} items={items} />
       : <PackagesBuy cat={cat} items={items} />}
     {!items.length && <Empty icon="bag" title={t.catalogEmpty} />}
   </Screen>;
 }
 
-function PackagesBuy({ cat, items }: { cat: Category; items: ShopItem[] }) {
+/** Категория с разделами: пакеты (алмазы, монеты) — сеткой с покупкой, штучные (машины) — карточками. */
+function SectionedGrid({ cat, items }: { cat: Category; items: ShopItem[] }) {
+  const title = useTitle();
+  const sections = [...new Set(items.map((p) => p.section ?? ''))];
+  const packs = items.filter((p) => p.units !== null);
+  return <>
+    {packs.length > 0 && <PackagesBuy cat={cat} items={packs} grouped />}
+    {sections.map((sec) => {
+      const list = items.filter((p) => (p.section ?? '') === sec && p.units === null);
+      if (!list.length) return null;
+      return <section key={sec} className="group">{sec && <div className="group-header t-caps">{sec}</div>}<Listings items={list} title={title} /></section>;
+    })}
+  </>;
+}
+
+function Listings({ items, title }: { items: ShopItem[]; title: (x: { title: string; title_tj: string }) => string }) {
+  const { t } = useApp();
+  return <div className="listing-grid">{items.map((p) => <a key={p.id} className="listing" href={'#/p/' + p.id} onClick={() => haptic.tap()}>
+          <span className="listing-img"><img src={p.image} alt="" loading="lazy" />
+            {off(p.price, p.compare_at) > 0 && <span className="discount on-img">−{off(p.price, p.compare_at)}%</span>}
+            {p.stock === 1 && <span className="pill-badge on-img">{t.lastOne}</span>}</span>
+          <span className="listing-title">{title(p)}</span>
+          <Price price={p.price} was={p.compare_at} />
+        </a>)}</div>;
+}
+
+function PackagesBuy({ cat, items, grouped }: { cat: Category; items: ShopItem[]; grouped?: boolean }) {
   const { t } = useApp();
   const title = useTitle();
   const regions = [...new Set(items.map((i) => i.region))];
@@ -164,20 +185,22 @@ function PackagesBuy({ cat, items }: { cat: Category; items: ShopItem[] }) {
   const [touched, setTouched] = useState(false);
   const [open, setOpen] = useState(false);
   const visible = items.filter((i) => i.region === region);
-  const chosen = visible.find((i) => i.id === pick) ?? null;
-  const valid = inputOk[cat.input_type](input);
-  return <>
-    {regions.length > 1 && <div className="chips">{regions.map((r) => <button key={r} type="button" className="chip" aria-pressed={r === region} onClick={() => { setRegion(r); setPick(null); }}>{r || t.all}</button>)}</div>}
-    <div className="pack-grid">{visible.map((p) =>
+  const sections = grouped ? [...new Set(visible.map((i) => i.section ?? ''))] : [''];
+  const grid = (list: ShopItem[]) => <div className="pack-grid">{list.map((p) =>
       <button key={p.id} type="button" className="pack" aria-pressed={p.id === pick} onClick={() => { haptic.tap(); setPick(p.id); }}>
         <img src={p.image} alt="" loading="lazy" />
         <span className="pack-body"><b>{p.units ? num(p.units) : title(p)}</b><Price price={p.price} was={p.compare_at} /></span>
       </button>)}
-    </div>
+    </div>;
+  const chosen = visible.find((i) => i.id === pick) ?? null;
+  const valid = inputOk[cat.input_type](input);
+  return <>
+    {regions.length > 1 && <div className="chips">{regions.map((r) => <button key={r} type="button" className="chip" aria-pressed={r === region} onClick={() => { setRegion(r); setPick(null); }}>{r || t.all}</button>)}</div>}
+    {grouped ? sections.map((sec) => <section key={sec} className="group">{sec && <div className="group-header t-caps">{sec}</div>}{grid(visible.filter((i) => (i.section ?? '') === sec))}</section>) : grid(visible)}
     <div className="buy-bar">
       <Card tight>
         {cat.input_type !== 'none' && <Field label={cat.input_label} value={input} onChange={setInput} inputMode={cat.input_type === 'game_id' ? 'numeric' : 'text'}
-          prefix={<Icon name={cat.input_type === 'game_id' ? 'gamepad' : 'at'} />} error={touched && !valid && t.inputError} hint={cat.input_hint || undefined} />}
+          prefix={<Icon name={cat.input_type === 'game_id' || cat.input_type === 'install_id' ? 'gamepad' : 'at'} />} error={touched && !valid && t.inputError} hint={cat.input_hint || undefined} />}
         <Button disabled={!chosen} onClick={() => { setTouched(true); if (valid && chosen) setOpen(true); else haptic.error(); }}>
           {chosen ? fill(t.buyFor, { price: tjs(chosen.price) }) : t.choosePackage}</Button>
       </Card>

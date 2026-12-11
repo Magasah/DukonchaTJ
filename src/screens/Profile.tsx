@@ -2,6 +2,8 @@ import type { Lang } from '../i18n';
 import { tjs } from '../lib/format';
 import { openLink } from '../lib/telegram';
 import { Badge, Group, Row, Screen, Segmented, Switch, Tile, useApp } from '../ui';
+import { legalDocs } from '../legal';
+import { Footer } from './Trust';
 
 export type ThemeMode = 'system' | 'light' | 'dark';
 
@@ -37,6 +39,10 @@ export function Profile({ theme, setTheme, setLang, decor, setDecor }: { theme: 
     {me.isAdmin && <Group>
       <Row href="#/admin" icon={<Tile icon="shield" tone="red" />} title={t.admin} />
     </Group>}
-    <span className="t-foot" style={{ textAlign: 'center' }}>Дӯконча · ID {u.id}</span>
+    <Group>{legalDocs.map((d) => <Row key={d.id} href={'#/legal/' + d.id} icon={<Tile icon={d.id === 'safety' ? 'shield' : 'receipt'} tone="gray" />} title={lang === 'tj' ? d.title_tj : d.title} />)}
+      <Row href="#/reviews" icon={<Tile icon="star" tone="star" />} title={t.reviewsTitle} />
+    </Group>
+    <Footer contacts={me.app.contacts} />
+    <span className="t-foot" style={{ textAlign: 'center' }}>ID {u.id}</span>
   </Screen>;
 }

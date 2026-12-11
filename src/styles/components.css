@@ -419,3 +419,38 @@ button.row:active, a.row:active { background: var(--fill); }
 .bubble.out .meta { opacity: .85; }
 .bubble .ticks { margin-left: 3px; letter-spacing: -3px; }
 .bubble-photo { margin-right: 4px; }
+
+/* ---------- Доверие: правила, отзывы, футер (DESIGN.md §2) ---------- */
+.legal { display: flex; flex-direction: column; gap: 8px; }
+.legal h2 { margin: 12px 0 2px; }
+.legal h2:first-child { margin-top: 0; }
+.legal p { margin: 0; font: 400 16px/23px var(--font); }
+.legal-li { padding-left: 16px; position: relative; }
+.legal-li::before { content: '•'; position: absolute; left: 2px; color: var(--accent); }
+.check-row { display: flex; align-items: flex-start; gap: var(--s3); text-align: left; padding: var(--s2) 0; color: var(--text); }
+.checkbox { width: 26px; height: 26px; border-radius: 8px; border: 2px solid var(--text-3); display: grid; place-items: center; flex: none; transition: background 120ms, border-color 120ms; }
+.check-row[aria-pressed='true'] .checkbox { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.stars { color: var(--text-3); letter-spacing: 1px; white-space: nowrap; }
+.stars .on { color: var(--star); }
+.star-picker { display: flex; justify-content: center; gap: 6px; }
+.star-picker button { font-size: 44px; line-height: 1; color: var(--text-3); transition: transform 120ms, color 120ms; }
+.star-picker button.on { color: var(--star); }
+.star-picker button:active { transform: scale(.85); }
+.review-input { width: 100%; border: 1.5px solid transparent; outline: 0; border-radius: 20px; background: var(--card); padding: 14px 16px; font: 400 16px/22px var(--font); resize: none; }
+.review-input:focus { border-color: var(--accent); }
+.rating-summary { display: flex; gap: var(--s5); align-items: center; }
+.rating-bars { flex: 1; display: flex; flex-direction: column; gap: 4px; }
+.rating-bar { display: flex; align-items: center; gap: 8px; }
+.rating-bar i { flex: 1; height: 6px; border-radius: 3px; background: var(--fill); overflow: hidden; }
+.rating-bar b { display: block; height: 100%; background: var(--star); border-radius: 3px; }
+.seller-reply { background: var(--fill); border-radius: 16px; padding: var(--s3); display: flex; flex-direction: column; gap: 2px; }
+.footer { display: flex; flex-direction: column; gap: var(--s3); padding: var(--s4) var(--s2) 0; text-align: center; align-items: center; }
+.footer p { margin: 0; max-width: 420px; }
+.footer-links { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 14px; }
+.footer-links a { font: 500 14px/20px var(--font); color: var(--text-2); }
+.footer-contacts { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--s2); }
+.footer-contacts a, .footer-contacts button { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 12px; border-radius: var(--r-pill); background: var(--card); color: var(--accent); font: 600 13px/18px var(--font); }
+.footer-pay { display: flex; align-items: center; gap: var(--s2); }
+.footer-pay img { height: 26px; width: 40px; object-fit: contain; border-radius: 6px; background: #fff; padding: 2px 4px; }
+.footer-pay .age { height: 26px; padding: 0 8px; border-radius: 6px; border: 1.5px solid var(--text-2); color: var(--text-2); font: 700 12px/23px var(--font); }
+.section-title { display: flex; align-items: center; justify-content: space-between; }

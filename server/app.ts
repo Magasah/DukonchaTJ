@@ -134,7 +134,7 @@ export function createApp(db: Db, config: Config, notifier: Notifier, extra?: (a
       db.query("SELECT COALESCE(SUM(unread_user),0)::int AS n FROM support_tickets WHERE user_id=$1", [req.userId]), pendingReview(db, req.userId)]);
     res.json({ user, balance: bal, isAdmin: req.isAdmin, openTopup: open, support: pricing.support, supportUnread: unread.rows[0].n, botUsername: botUsername(),
       pendingReview: review, termsVersion: TERMS_VERSION, needsTerms: !req.isAdmin && user.terms_version < TERMS_VERSION,
-      app: { season: s.season, effects: s.effects, maintenance: s.maintenance, maintenanceText: s.maintenanceText, supportGreeting: s.supportGreeting } });
+      app: { season: s.season, effects: s.effects, maintenance: s.maintenance, maintenanceText: s.maintenanceText, supportGreeting: s.supportGreeting, contacts: s.contacts } });
   }));
   // Принятие правил: подтверждение 18+ и согласие с офертой.
   app.post('/api/me/terms', route(async (req, res) => {

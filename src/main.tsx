@@ -10,6 +10,7 @@ import { AppContext, Button, ErrorState, Icon, Skeleton, TabBar, useToastState, 
 import { SeasonEffects } from './ui/Decor';
 import { Support } from './screens/Support';
 import { CategoryScreen, ProductScreen } from './screens/Catalog';
+import { LegalScreen, ReviewSheet, ReviewsScreen, TermsGate } from './screens/Trust';
 import { Admin } from './screens/Admin';
 import { Buy } from './screens/Buy';
 import { Home } from './screens/Home';
@@ -47,6 +48,7 @@ function App() {
   useKeyboardFlag();
   const [lang, setLangState] = useState<Lang>(() => (readLocal('dk-lang') as Lang) || 'ru');
   const [me, setMe] = useState<Me | null>(null);
+  const [reviewDone, setReviewDone] = useState<Set<number>>(() => new Set());
   // Оформление и баннеры грузим без входа — первый экран сразу в стиле сезона.
   const [config, setConfig] = useState<(AppConfig & { banners: Banner[] }) | null>(null);
   const [decor, setDecorState] = useState(() => readLocal('dk-decor') !== 'off');
@@ -107,6 +109,13 @@ function App() {
     </div></AppContext.Provider>;
   }
 
+  // Первый вход: правила и подтверждение 18+ (правила можно открыть и прочитать).
+  if (me!.needsTerms && first !== 'legal') {
+    return <AppContext.Provider value={ctx}><div className="app"><TermsGate version={me!.termsVersion ?? 1} done={reloadMe} />{toast.node}</div></AppContext.Provider>;
+  }
+  const review = me!.pendingReview;
+  const showReview = !!review && !reviewDone.has(review.id) && !['wallet', 'admin', 'legal'].includes(first) && !(first === 'support');
+
   let screen;
   switch (first) {
     case 'stars': case 'premium': case 'steam': screen = <Buy key={first} kind={first} />; break;
@@ -115,6 +124,8 @@ function App() {
     case 'wallet': screen = second === 'topup' ? <TopUp /> : <Wallet />; break;
     case 'profile': screen = <Profile theme={theme.mode} setTheme={theme.set} setLang={setLang} decor={decor} setDecor={setDecor} />; break;
     case 'support': screen = <Support />; break;
+    case 'legal': screen = <LegalScreen key={second} id={second ?? 'terms'} />; break;
+    case 'reviews': screen = <ReviewsScreen />; break;
     case 'c': screen = <CategoryScreen key={second} id={second ?? ''} />; break;
     case 'p': screen = <ProductScreen key={second} id={Number(second) || 0} />; break;
     case 'admin': screen = <Admin key={route.parts.join('/')} section={second ?? ''} id={route.parts[2] ?? ''} query={route.params} />; break;
@@ -125,6 +136,7 @@ function App() {
       {screen}
       {isTab && <TabBar active={first} />}
       {effects && <SeasonEffects season={season} />}
+      {showReview && <ReviewSheet order={review!} onClose={() => { setReviewDone((d) => new Set(d).add(review!.id)); reloadMe(); }} />}
       {toast.node}
     </div>
   </AppContext.Provider>;

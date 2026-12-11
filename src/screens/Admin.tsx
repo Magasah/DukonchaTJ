@@ -3,7 +3,7 @@ import { api, imageUrl } from '../lib/api';
 import { date, num, tjs } from '../lib/format';
 import { useQuery } from '../lib/hooks';
 import { Badge, Button, Card, Empty, ErrorState, Field, Group, Icon, Row, Screen, Segmented, Sheet, Skeleton, Status, Tile, errorText, useApp } from '../ui';
-import { AppSettingsForm, BannersAdmin, Chat, Chats, UserProfile, Users } from './AdminMore';
+import { AppSettingsForm, BannersAdmin, Chat, Chats, ReviewsAdmin, UserProfile, Users } from './AdminMore';
 import { AdminCatalogHome, AdminCategory, AdminProduct } from './AdminCatalog';
 import { kindTile, type Order } from './Orders';
 
@@ -17,7 +17,7 @@ const cancelReasons = ['Временно нет в наличии', 'Невер�
 const titles: Record<string, string> = {
   receipts: 'Чеки', orders: 'Заказы', chats: 'Чаты поддержки', chat: 'Чат', users: 'Пользователи', user: 'Профиль',
   banners: 'Баннеры и реклама', prices: 'Цены', methods: 'Реквизиты', settings: 'Оформление и режимы',
-  catalog: 'Товары и категории', category: 'Категория', product: 'Товар',
+  catalog: 'Товары и категории', category: 'Категория', product: 'Товар', reviews: 'Отзывы',
 };
 
 /** Маршруты: admin, admin/receipts, admin/chat/12, admin/user/123… */
@@ -32,6 +32,7 @@ export function Admin({ section, id, query }: { section: string; id: string; que
       : section === 'chats' ? <Chats /> : section === 'chat' ? <Chat id={Number(id)} />
       : section === 'users' ? <Users /> : section === 'user' ? <UserProfile id={id} />
       : section === 'banners' ? <BannersAdmin /> : section === 'settings' ? <AppSettingsForm />
+      : section === 'reviews' ? <ReviewsAdmin />
       : section === 'catalog' ? <AdminCatalogHome /> : section === 'category' ? <AdminCategory id={id} /> : section === 'product' ? <AdminProduct id={id} categoryId={query.get('cat') ?? ''} />
       : <Empty icon="alert" title="404" />}
   </Screen>;
@@ -54,6 +55,7 @@ function AdminHome() {
       <Row href="#/admin/orders" icon={<Tile icon="bag" tone="green" />} title="Заказы" trailing={<Badge n={s.open_orders} />} />
       <Row href="#/admin/chats" icon={<Tile icon="chat" tone="indigo" />} title="Чаты поддержки" trailing={<Badge n={s.unread_chats} />} />
       <Row href="#/admin/users" icon={<Tile icon="users" tone="blue" />} title="Пользователи" />
+      <Row href="#/admin/reviews" icon={<Tile icon="star" tone="star" />} title="Отзывы" sub="Скрыть, ответить от магазина" />
     </Group>
     <Group header="Магазин">
       <Row href="#/admin/catalog" icon={<Tile icon="bag" tone="indigo" />} title="Товары и категории" sub="CPM2, NFT, TikTok, Standoff 2, Robux…" />

@@ -3,6 +3,7 @@ import { Badge, Button, Group, Icon, Row, Screen, Tile, useApp } from '../ui';
 import { Banners } from '../ui/Banners';
 import { Garland } from '../ui/Decor';
 import { CategoryStrip, QuickBuy } from './Catalog';
+import { Footer, TrustBlock } from './Trust';
 
 export function Home({ decor }: { decor: boolean }) {
   const { t, me, banners } = useApp();
@@ -28,6 +29,7 @@ export function Home({ decor }: { decor: boolean }) {
 
     <CategoryStrip />
     <QuickBuy />
+    <TrustBlock />
 
     <Group>
       <Row href="#/support" icon={<Tile icon="support" tone="indigo" />} title={t.supportTitle} sub={t.supportPlaceholder.replace('…', '')} trailing={<Badge n={me.supportUnread} />} />
@@ -38,5 +40,6 @@ export function Home({ decor }: { decor: boolean }) {
       <Row icon={<Tile icon="bag" tone="green" />} title={t.how2} />
       <Row icon={<Tile icon="check" tone="indigo" />} title={t.how3} />
     </Group>
+    <Footer contacts={me.app.contacts} />
   </Screen>;
 }

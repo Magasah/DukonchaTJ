@@ -13,13 +13,13 @@ type Cat = {
 type Prod = {
   id: number; category_id: string; title: string; title_tj: string; description: string; description_tj: string; images: string[]; units: number | null; region: string;
   cost_kop: number | null; cost_dirams: number | null; markup_bps: number | null; price_fixed: number | null; compare_at: number | null; stock: number | null;
-  sold: number; active: boolean; position: number; calc?: Calc; problem?: '' | 'no_cost' | 'fixed_too_low' | 'sold_out' | 'cost_estimated'; cost_estimated?: boolean;
+  sold: number; active: boolean; position: number; section?: string; calc?: Calc; problem?: '' | 'no_cost' | 'fixed_too_low' | 'sold_out' | 'cost_estimated'; cost_estimated?: boolean;
 };
 type Data = { categories: Cat[]; products: Prod[] };
 
 const problems: Record<string, string> = { no_cost: 'Укажите закупку', fixed_too_low: 'Цена ниже закупки', sold_out: 'Продано', cost_estimated: 'Закупка примерная' };
 const inputTypes: { value: InputType; label: string }[] = [
-  { value: 'game_id', label: 'ID игрока' }, { value: 'tg_username', label: 'Username TG' }, { value: 'tiktok', label: 'TikTok' }, { value: 'none', label: 'Не нужно' },
+  { value: 'game_id', label: 'ID игрока' }, { value: 'install_id', label: 'ID установки' }, { value: 'tg_username', label: 'Username TG' }, { value: 'tiktok', label: 'TikTok' }, { value: 'none', label: 'Не нужно' },
 ];
 const money = (v: number | null) => v === null ? '' : String(v / 100).replace('.', ',');
 const toInt = (s: string) => { const v = Math.round(Number(s.replace(',', '.').replace(/\s/g, '')) * 100); return s.trim() && Number.isFinite(v) && v > 0 ? v : null; };
@@ -170,6 +170,7 @@ export function AdminProduct({ id, categoryId }: { id: string; categoryId: strin
       </div>
       <Field label="Название" value={p.title} onChange={(v) => set({ title: v })} placeholder={cat?.layout === 'listings' ? 'BMW M5 F90 · тюнинг Stage 3' : '1000 голды'} />
       <Field label="Название (тоҷикӣ)" value={p.title_tj} onChange={(v) => set({ title_tj: v })} />
+      <Field label="Раздел (необязательно)" value={p.section ?? ''} onChange={(v) => set({ section: v })} placeholder="Алмазы, Монеты, Машины…" hint="Товары с одинаковым разделом показываются вместе" />
       {cat?.layout === 'packages' && <div className="btn-row">
         <Field label="Количество" value={f.units} onChange={field('units')} inputMode="numeric" />
         <Field label="Регион" value={p.region} onChange={(v) => set({ region: v })} placeholder="Global" />

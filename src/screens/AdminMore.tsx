@@ -246,6 +246,7 @@ function BannerSheet({ banner, onClose, saved }: { banner: BannerRow; onClose():
 }
 
 /* ---------- оформление и режимы ---------- */
+const contactsOf = (s: AppConfig) => s.contacts ?? { email: '', telegram: '', channel: '', instagram: '', tiktok: '' };
 const seasonsList: { value: Season; label: string; hint: string }[] = [
   { value: 'default', label: 'Обычный', hint: 'Чистый стиль без украшений' },
   { value: 'winter', label: 'Новогодний', hint: 'Снег, гирлянда, снежная шапка на балансе' },
@@ -276,10 +277,55 @@ export function AppSettingsForm() {
         trailing={<Switch label="Обслуживание" checked={s.maintenance} onChange={(v) => void save({ ...s, maintenance: v })} />} />
     </Group>
     <Card>
+      <span className="t-headline">Контакты в подвале</span>
+      <Field label="Почта" value={s.contacts?.email ?? ''} onChange={(v) => setS({ ...s, contacts: { ...contactsOf(s), email: v.trim() } })} inputMode="text" />
+      <Field label="Telegram поддержки" value={s.contacts?.telegram ?? ''} onChange={(v) => setS({ ...s, contacts: { ...contactsOf(s), telegram: v.trim().replace(/^@/, '') } })} prefix={<Icon name="at" />} />
+      <Field label="Канал Telegram (ссылка)" value={s.contacts?.channel ?? ''} onChange={(v) => setS({ ...s, contacts: { ...contactsOf(s), channel: v.trim() } })} placeholder="https://t.me/…" />
+      <Field label="Instagram (ссылка)" value={s.contacts?.instagram ?? ''} onChange={(v) => setS({ ...s, contacts: { ...contactsOf(s), instagram: v.trim() } })} placeholder="https://instagram.com/…" />
+      <Field label="TikTok (ссылка)" value={s.contacts?.tiktok ?? ''} onChange={(v) => setS({ ...s, contacts: { ...contactsOf(s), tiktok: v.trim() } })} placeholder="https://tiktok.com/@…" />
+      <Button variant="secondary" onClick={() => save()}>{t.save}</Button>
+    </Card>
+    <Card>
       <Field label="Текст на экране обслуживания" value={s.maintenanceText} onChange={(v) => setS({ ...s, maintenanceText: v })} placeholder={t.maintenanceText} />
       <Field label="Приветствие помощника поддержки" value={s.supportGreeting} onChange={(v) => setS({ ...s, supportGreeting: v })} placeholder={t.supportHello} />
       <Button variant="secondary" onClick={() => save()}>{t.save}</Button>
     </Card>
     <Button variant="plain" onClick={() => go('admin/banners')}>Баннеры и реклама →</Button>
   </>;
+}
+
+/* ---------- отзывы ---------- */
+type ReviewRow = { id: number; order_id: number; user_id: string; first_name: string; username: string; rating: number; text: string; title: string; hidden: boolean; admin_reply: string; created_at: string };
+
+export function ReviewsAdmin() {
+  const { lang } = useApp();
+  const data = useQuery<ReviewRow[]>('/admin/reviews');
+  const [edit, setEdit] = useState<ReviewRow | null>(null);
+  if (data.error && !data.data) return <ErrorState error={data.error} retry={data.reload} />;
+  if (!data.data) return <Skeleton height={300} />;
+  return <>
+    {data.data.length ? <Group footer="Скрывайте только спам и оскорбления. Честные плохие отзывы лучше не скрывать, а ответить на них — так магазину больше доверяют.">
+      {data.data.map((r) => <Row key={r.id} onClick={() => setEdit(r)} icon={<Tile icon="star" tone={r.rating >= 4 ? 'star' : 'red'} />}
+        title={<>{'★'.repeat(r.rating)}<span className="t-foot">{'★'.repeat(5 - r.rating)}</span> · {r.title}</>}
+        sub={<>{r.text || 'без текста'}<br />{who(r)} · {date(r.created_at, lang)}{r.admin_reply ? ' · есть ответ' : ''}</>}
+        trailing={<Status label={r.hidden ? 'Скрыт' : 'Виден'} tone={r.hidden ? 'neutral' : 'success'} />} />)}
+    </Group> : <Empty icon="star" title="Отзывов пока нет" />}
+    {edit && <ReviewEdit review={edit} onClose={() => setEdit(null)} saved={(list) => { data.set(list); setEdit(null); }} />}
+  </>;
+}
+
+function ReviewEdit({ review, onClose, saved }: { review: ReviewRow; onClose(): void; saved(list: ReviewRow[]): void }) {
+  const { toast, t } = useApp();
+  const [reply, setReply] = useState(review.admin_reply);
+  const [hidden, setHidden] = useState(review.hidden);
+  async function save() {
+    try { saved(await api<ReviewRow[]>('/admin/reviews/' + review.id, { method: 'PUT', body: { hidden, admin_reply: reply } })); toast(t.saved); } catch (error) { toast(errorText(t, error), 'error'); }
+  }
+  return <Sheet title={'★'.repeat(review.rating) + ' · ' + review.title} onClose={onClose}>
+    <Card tight><span className="t-body">{review.text || 'Без текста'}</span><span className="t-foot">{who(review)} · заказ №{review.order_id}</span></Card>
+    <label className="field"><span className="t-caps">Ответ магазина (виден всем)</span>
+      <textarea className="review-input" rows={3} value={reply} onChange={(e) => setReply(e.target.value)} placeholder="Спасибо за покупку!" /></label>
+    <Group><Row title="Скрыть отзыв" sub="Только для спама и оскорблений" trailing={<Switch label="Скрыть" checked={hidden} onChange={setHidden} />} /></Group>
+    <Button onClick={save}>{t.save}</Button>
+  </Sheet>;
 }

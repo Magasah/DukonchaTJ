@@ -1,10 +1,12 @@
+import { useState } from 'react';
 import { fill } from '../i18n';
+import { ReviewSheet, Stars } from './Trust';
 import { date, tjs } from '../lib/format';
 import { useQuery } from '../lib/hooks';
 import { openLink } from '../lib/telegram';
 import { Button, Card, CopyButton, Empty, ErrorState, Group, Icon, Row, Screen, Skeleton, Status, Tile, useApp } from '../ui';
 
-export type Order = { id: number; kind: 'stars' | 'premium' | 'steam' | 'product'; units: number; recipient: string; title: string; price: number; status: 'paid' | 'processing' | 'done' | 'cancelled'; cancel_reason: string; created_at: string; updated_at: string; icon?: string | null; delivery?: string; redeem_url?: string | null; product_id?: number | null };
+export type Order = { id: number; kind: 'stars' | 'premium' | 'steam' | 'product'; units: number; recipient: string; title: string; price: number; status: 'paid' | 'processing' | 'done' | 'cancelled'; cancel_reason: string; created_at: string; updated_at: string; icon?: string | null; delivery?: string; redeem_url?: string | null; product_id?: number | null; my_rating?: number | null };
 
 export const kindTile = (kind: Order['kind'], icon?: string | null) => kind === 'product' ? <img className="tile" src={icon || '/catalog/icons/telegram.webp'} alt="" style={{ objectFit: 'cover' }} /> : kind === 'stars' ? <Tile icon="star" tone="star" /> : kind === 'premium' ? <Tile icon="diamond" tone="premium" /> : <Tile img="/icons/steam.svg" tone="steam" />;
 
@@ -24,7 +26,8 @@ export function Orders() {
 }
 
 export function OrderDetail({ id }: { id: number }) {
-  const { t, lang, me } = useApp();
+  const { t, lang } = useApp();
+  const [rate, setRate] = useState(false);
   const order = useQuery<Order>('/orders/' + id, { poll: 15000 });
   const o = order.data;
   if (order.error && !o) return <Screen back="orders" tabs={false}><ErrorState error={order.error} retry={order.reload} /></Screen>;
@@ -53,6 +56,10 @@ export function OrderDetail({ id }: { id: number }) {
       <Row title={t.price} value={tjs(o.price)} strong />
       {o.cancel_reason && <Row title={t.reason} value={o.cancel_reason} />}
     </Group>
-    {me.support && <Button variant="secondary" icon={<Icon name="support" />} onClick={() => openLink('https://t.me/' + me.support)}>{t.writeSupport}</Button>}
+    {o.status === 'done' && (o.my_rating
+      ? <Group><Row title={t.yourRating} trailing={<Stars value={o.my_rating} />} /></Group>
+      : <Button variant="secondary" icon={<Icon name="star" />} onClick={() => setRate(true)}>{t.rateOrder}</Button>)}
+    <Button variant="secondary" icon={<Icon name="support" />} href="#/support">{t.writeSupport}</Button>
+    {rate && <ReviewSheet order={o} onClose={(sent) => { setRate(false); if (sent) void order.reload(); }} />}
   </Screen>;
 }
