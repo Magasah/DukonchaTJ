@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
-import { api, ApiError, newKey } from '../lib/api';
+import { api } from '../lib/api';
+import { Checkout } from './Checkout';
 import { fill } from '../i18n';
-import { moneyInput, num, rub, tjs } from '../lib/format';
-import { go, invalidate, useQuery, useStored } from '../lib/hooks';
+import { num, rub, tjs } from '../lib/format';
+import { go, useQuery, useStored } from '../lib/hooks';
 import { haptic } from '../lib/telegram';
-import { Button, Card, Chips, ErrorState, Field, Icon, Notice, Screen, Segmented, Sheet, Skeleton, errorText, useApp } from '../ui';
+import { Button, Card, Chips, ErrorState, Field, Icon, Screen, Segmented, Skeleton, useApp } from '../ui';
 
 type Kind = 'stars' | 'premium' | 'steam';
 type Catalog = {
@@ -118,53 +119,10 @@ export function Buy({ kind }: { kind: Kind }) {
       </Button>
     </Card>
 
-    {confirm && ready && <Confirm kind={kind} units={units!} recipient={recipient.trim().replace(/^@/, '')} price={price!} title={title}
-      onClose={() => setConfirm(false)} />}
+    {confirm && ready && <Checkout price={price!} title={title} onClose={() => setConfirm(false)}
+      what={kind === 'stars' ? `${num(units!)} Stars` : kind === 'premium' ? `Premium · ${units} ${t.months}` : `Steam · ${rub(units!)}`}
+      recipientText={kind === 'steam' ? recipient.trim() : '@' + recipient.trim().replace(/^@/, '')}
+      body={{ kind, units, recipient: recipient.trim().replace(/^@/, '') }} />}
   </Screen>;
 }
 
-function Confirm({ kind, units, recipient, price: initialPrice, title, onClose }: { kind: Kind; units: number; recipient: string; price: number; title: string; onClose(): void }) {
-  const { t, me, reloadMe, toast } = useApp();
-  const [price, setPrice] = useState(initialPrice);
-  // Ключ запроса живёт в sessionStorage: если приложение свернули во время оплаты и нажали снова — дубля не будет.
-  const [pending, setPending] = useStored('order-key', { sig: '', key: '' });
-  const missing = Math.max(0, price - me.balance);
-  const what = kind === 'stars' ? `${num(units)} Stars` : kind === 'premium' ? `Premium · ${units} ${t.months}` : `Steam · ${rub(units)}`;
-
-  async function pay() {
-    const sig = `${kind}|${units}|${recipient}`;
-    const requestKey = pending.sig === sig ? pending.key : newKey();
-    setPending({ sig, key: requestKey });
-    try {
-      const result = await api<{ order: { id: number } }>('/orders', { body: { kind, units, recipient, requestKey, expectedPrice: price } });
-      setPending({ sig: '', key: '' });
-      invalidate('/orders', '/wallet');
-      reloadMe();
-      toast(t.orderCreated);
-      go('order/' + result.order.id, true);
-    } catch (error) {
-      if (error instanceof ApiError && error.code === 'price') { setPrice(error.data.price as number); toast(fill(t.priceChanged, { price: tjs(error.data.price as number) }), 'error'); return; }
-      if (error instanceof ApiError && error.code === 'balance') { reloadMe(); return; }
-      toast(errorText(t, error), 'error');
-    }
-  }
-
-  return <Sheet title={t.confirmTitle} onClose={onClose}>
-    <div className="card">
-      <div className="summary">
-        <div className="line"><span className="muted">{t.product}</span><span>{what}</span></div>
-        <div className="line"><span className="muted">{t.recipient}</span><span>{kind === 'steam' ? recipient : '@' + recipient}</span></div>
-        <div className="line"><span className="muted">{t.balance}</span><span>{tjs(me.balance)}</span></div>
-        <div className="line total"><span>{t.price}</span><span>{tjs(price)}</span></div>
-        {!missing && <div className="line"><span className="muted">{t.balanceAfter}</span><span>{tjs(me.balance - price)}</span></div>}
-      </div>
-    </div>
-    {missing > 0
-      ? <>
-        <Notice icon="wallet" tone="warning">{fill(t.notEnough, { amount: tjs(missing) })}</Notice>
-        <Button onClick={() => { onClose(); go('wallet/topup?amount=' + moneyInput(Math.max(missing, 100))); }}>{fill(t.topUpBy, { amount: tjs(Math.max(missing, 100)) })}</Button>
-      </>
-      : <Button onClick={pay}>{fill(t.pay, { price: tjs(price) })}</Button>}
-    <span className="t-foot" style={{ textAlign: 'center' }}>{title}</span>
-  </Sheet>;
-}

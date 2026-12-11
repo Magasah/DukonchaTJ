@@ -9,6 +9,7 @@ import { initTelegram, paintChrome, tg } from './lib/telegram';
 import { AppContext, Button, ErrorState, Icon, Skeleton, TabBar, useToastState, type AppConfig, type Banner, type Me } from './ui';
 import { SeasonEffects } from './ui/Decor';
 import { Support } from './screens/Support';
+import { CategoryScreen, ProductScreen } from './screens/Catalog';
 import { Admin } from './screens/Admin';
 import { Buy } from './screens/Buy';
 import { Home } from './screens/Home';
@@ -68,10 +69,11 @@ function App() {
   const [first = '', second] = route.parts;
   const isTab = tabs.has(first) && !second;
   const backTo = first === 'order' ? 'orders' : first === 'wallet' ? 'wallet'
-    : first === 'admin' ? (!second ? 'profile' : second === 'chat' ? 'admin/chats' : second === 'user' ? 'admin/users' : 'admin') : '';
+    : first === 'admin' ? (!second ? 'profile' : second === 'chat' ? 'admin/chats' : second === 'user' ? 'admin/users' : second === 'category' ? 'admin/catalog'
+      : second === 'product' ? 'admin/category/' + (route.params.get('cat') ?? '') : 'admin') : first === 'p' ? '' : '';
   useEffect(() => {
     if (!tg?.isVersionAtLeast('6.1')) return;
-    const back = () => go(backTo, true);
+    const back = () => (first === 'p' && history.length > 1 ? history.back() : go(backTo, true));
     if (isTab) tg.BackButton.hide(); else { tg.BackButton.show(); tg.BackButton.onClick(back); }
     return () => tg!.BackButton.offClick(back);
   }, [isTab, backTo]);
@@ -113,7 +115,9 @@ function App() {
     case 'wallet': screen = second === 'topup' ? <TopUp /> : <Wallet />; break;
     case 'profile': screen = <Profile theme={theme.mode} setTheme={theme.set} setLang={setLang} decor={decor} setDecor={setDecor} />; break;
     case 'support': screen = <Support />; break;
-    case 'admin': screen = <Admin key={route.parts.join('/')} section={second ?? ''} id={route.parts[2] ?? ''} />; break;
+    case 'c': screen = <CategoryScreen key={second} id={second ?? ''} />; break;
+    case 'p': screen = <ProductScreen key={second} id={Number(second) || 0} />; break;
+    case 'admin': screen = <Admin key={route.parts.join('/')} section={second ?? ''} id={route.parts[2] ?? ''} query={route.params} />; break;
     default: screen = <Home decor={decor} />;
   }
   return <AppContext.Provider value={ctx}>

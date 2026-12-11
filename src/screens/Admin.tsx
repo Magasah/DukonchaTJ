@@ -4,10 +4,11 @@ import { date, num, tjs } from '../lib/format';
 import { useQuery } from '../lib/hooks';
 import { Badge, Button, Card, Empty, ErrorState, Field, Group, Icon, Row, Screen, Segmented, Sheet, Skeleton, Status, Tile, errorText, useApp } from '../ui';
 import { AppSettingsForm, BannersAdmin, Chat, Chats, UserProfile, Users } from './AdminMore';
+import { AdminCatalogHome, AdminCategory, AdminProduct } from './AdminCatalog';
 import { kindTile, type Order } from './Orders';
 
 type AdminTopup = { id: string; amount: number; fee: number; pay_amount: number; method_name: string; status: string; reason: string; submitted_at: string; created_at: string; user_id: string; username: string; first_name: string };
-type AdminOrder = Order & { cost: number; profit: number; user_id: string; username: string; first_name: string };
+type AdminOrder = Order & { cost: number; profit: number; user_id: string; username: string; first_name: string; delivery_mode?: string | null; input_label?: string | null };
 export type Stats = { users: number; users_day: number; revenue: number; profit: number; balances: number; revenue_day: number; pending_topups: number; open_orders: number; unread_chats: number };
 type Overview = { topups: AdminTopup[]; orders: AdminOrder[]; stats: Stats };
 
@@ -16,20 +17,23 @@ const cancelReasons = ['Временно нет в наличии', 'Невер�
 const titles: Record<string, string> = {
   receipts: 'Чеки', orders: 'Заказы', chats: 'Чаты поддержки', chat: 'Чат', users: 'Пользователи', user: 'Профиль',
   banners: 'Баннеры и реклама', prices: 'Цены', methods: 'Реквизиты', settings: 'Оформление и режимы',
+  catalog: 'Товары и категории', category: 'Категория', product: 'Товар',
 };
 
 /** Маршруты: admin, admin/receipts, admin/chat/12, admin/user/123… */
-export function Admin({ section, id }: { section: string; id: string }) {
+export function Admin({ section, id, query }: { section: string; id: string; query: URLSearchParams }) {
   const { t, me } = useApp();
   if (!me.isAdmin) return <Screen back=""><Empty icon="shield" title="403" /></Screen>;
   if (!section) return <Screen title={t.admin} back="profile" tabs={false}><AdminHome /></Screen>;
-  const back = section === 'chat' ? 'admin/chats' : section === 'user' ? 'admin/users' : 'admin';
+  const back = section === 'chat' ? 'admin/chats' : section === 'user' ? 'admin/users' : section === 'category' ? 'admin/catalog' : section === 'product' ? 'admin/category/' + (query.get('cat') ?? '') : 'admin';
   return <Screen title={titles[section] ?? t.admin} back={back} tabs={false}>
     {section === 'receipts' || section === 'orders' ? <Queue tab={section} />
       : section === 'prices' ? <PricingForm /> : section === 'methods' ? <Methods />
       : section === 'chats' ? <Chats /> : section === 'chat' ? <Chat id={Number(id)} />
       : section === 'users' ? <Users /> : section === 'user' ? <UserProfile id={id} />
-      : section === 'banners' ? <BannersAdmin /> : section === 'settings' ? <AppSettingsForm /> : <Empty icon="alert" title="404" />}
+      : section === 'banners' ? <BannersAdmin /> : section === 'settings' ? <AppSettingsForm />
+      : section === 'catalog' ? <AdminCatalogHome /> : section === 'category' ? <AdminCategory id={id} /> : section === 'product' ? <AdminProduct id={id} categoryId={query.get('cat') ?? ''} />
+      : <Empty icon="alert" title="404" />}
   </Screen>;
 }
 
@@ -52,6 +56,7 @@ function AdminHome() {
       <Row href="#/admin/users" icon={<Tile icon="users" tone="blue" />} title="Пользователи" />
     </Group>
     <Group header="Магазин">
+      <Row href="#/admin/catalog" icon={<Tile icon="bag" tone="indigo" />} title="Товары и категории" sub="CPM2, NFT, TikTok, Standoff 2, Robux…" />
       <Row href="#/admin/banners" icon={<Tile icon="image" tone="red" />} title="Баннеры и реклама" />
       <Row href="#/admin/prices" icon={<Tile icon="tag" tone="green" />} title="Цены и комиссии" />
       <Row href="#/admin/methods" icon={<Tile icon="bank" tone="gray" />} title="Реквизиты и банки" />
@@ -67,6 +72,7 @@ function Queue({ tab }: { tab: 'receipts' | 'orders' }) {
   const [photo, setPhoto] = useState('');
   const [reject, setReject] = useState<AdminTopup | null>(null);
   const [act, setAct] = useState<AdminOrder | null>(null);
+  const [delivery, setDelivery] = useState('');
   if (data.error && !data.data) return <ErrorState error={data.error} retry={data.reload} />;
   if (!data.data) return <Skeleton height={300} />;
   const { topups, orders } = data.data;
@@ -76,7 +82,7 @@ function Queue({ tab }: { tab: 'receipts' | 'orders' }) {
     catch (error) { toast(errorText(t, error), 'error'); }
   }
   async function status(id: number, value: 'processing' | 'done' | 'cancelled', reason = '') {
-    try { await api(`/admin/orders/${id}/status`, { body: { status: value, reason } }); toast(t['st_' + value as 'st_done']); setAct(null); await data.reload(); }
+    try { await api(`/admin/orders/${id}/status`, { body: { status: value, reason, delivery } }); setDelivery(''); toast(t['st_' + value as 'st_done']); setAct(null); await data.reload(); }
     catch (error) { toast(errorText(t, error), 'error'); }
   }
   async function show(id: string) { try { setPhoto(await imageUrl(`/topups/${id}/receipt`)); } catch (error) { toast(errorText(t, error), 'error'); } }
@@ -100,7 +106,7 @@ function Queue({ tab }: { tab: 'receipts' | 'orders' }) {
     </Group> : <Empty icon="receipt" title="Чеков нет" />)}
 
     {tab === 'orders' && (orders.length ? <Group header={t.orders}>{orders.map((o) =>
-      <Row key={o.id} icon={kindTile(o.kind)} onClick={['paid', 'processing'].includes(o.status) ? () => setAct(o) : undefined}
+      <Row key={o.id} icon={kindTile(o.kind, o.icon)} onClick={['paid', 'processing'].includes(o.status) ? () => setAct(o) : undefined}
         title={<>№{o.id} · {o.title}</>}
         sub={<>{o.kind === 'steam' ? o.recipient : '@' + o.recipient} · {who(o)}<br />{tjs(o.price)} · прибыль {tjs(o.profit)} · {date(o.created_at, lang)}</>}
         trailing={<Status status={o.status} />} />)}
@@ -112,13 +118,15 @@ function Queue({ tab }: { tab: 'receipts' | 'orders' }) {
     {act && <Sheet title={`Заказ №${act.id}`} onClose={() => setAct(null)}>
       <Card tight>
         <div className="t-headline">{act.title}</div>
-        <div className="card-row"><span className="t-sub">{act.kind === 'steam' ? 'Логин Steam' : 'Получатель'}</span><b>{act.kind === 'steam' ? act.recipient : '@' + act.recipient}</b></div>
+        {act.recipient && <div className="card-row"><span className="t-sub">{act.kind === 'steam' ? 'Логин Steam' : act.input_label || 'Получатель'}</span><b>{act.kind === 'steam' || act.kind === 'product' ? act.recipient : '@' + act.recipient}</b></div>}
         <div className="card-row"><span className="t-sub">Оплачено</span><b className="num">{tjs(act.price)}</b></div>
         <div className="card-row"><span className="t-sub">Закупка</span><span className="num">{tjs(act.cost)}</span></div>
         <div className="card-row"><span className="t-sub">Прибыль</span><span className="num" style={{ color: 'var(--success)' }}>{tjs(act.profit)}</span></div>
       </Card>
       {act.status === 'paid' && <Button variant="secondary" onClick={() => status(act.id, 'processing')}>Взял в работу</Button>}
-      <Button variant="success" onClick={() => status(act.id, 'done')}>Выполнен</Button>
+      {act.kind === 'product' && <label className="field"><span className="t-caps">{act.delivery_mode === 'code' ? 'Код для покупателя (обязательно)' : 'Данные для покупателя (необязательно)'}</span>
+        <textarea className="mini-input" style={{ height: 72, padding: 10 }} value={delivery} onChange={(e) => setDelivery(e.target.value)} /></label>}
+      <Button variant="success" disabled={act.delivery_mode === 'code' && !delivery.trim()} onClick={() => status(act.id, 'done')}>Выполнен</Button>
       <Group header="Отменить и вернуть деньги">{cancelReasons.map((r) => <Row key={r} title={r} tone="danger" onClick={() => status(act.id, 'cancelled', r)} />)}</Group>
     </Sheet>}
     {photo && <div className="photo-view" onClick={() => { URL.revokeObjectURL(photo); setPhoto(''); }}><img src={photo} alt="" /></div>}

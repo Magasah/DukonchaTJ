@@ -2,6 +2,7 @@ import { tjs } from '../lib/format';
 import { Badge, Button, Group, Icon, Row, Screen, Tile, useApp } from '../ui';
 import { Banners } from '../ui/Banners';
 import { Garland } from '../ui/Decor';
+import { CategoryStrip, QuickBuy } from './Catalog';
 
 export function Home({ decor }: { decor: boolean }) {
   const { t, me, banners } = useApp();
@@ -25,14 +26,8 @@ export function Home({ decor }: { decor: boolean }) {
 
     <Banners items={banners} />
 
-    <section className="group">
-      <div className="group-header t-caps">{t.products}</div>
-      <div className="products">
-        <a className="product" href="#/stars"><span className="hero-tile star"><Icon name="star" /></span><span><div className="t-headline">Stars</div><div className="t-foot">{t.starsHint}</div></span></a>
-        <a className="product" href="#/premium"><span className="hero-tile premium"><Icon name="diamond" /></span><span><div className="t-headline">Premium</div><div className="t-foot">{t.premiumHint}</div></span></a>
-        <a className="product" href="#/steam"><span className="hero-tile steam"><img src="/icons/steam.svg" alt="" /></span><span><div className="t-headline">Steam</div><div className="t-foot">{t.steamHint}</div></span></a>
-      </div>
-    </section>
+    <CategoryStrip />
+    <QuickBuy />
 
     <Group>
       <Row href="#/support" icon={<Tile icon="support" tone="indigo" />} title={t.supportTitle} sub={t.supportPlaceholder.replace('…', '')} trailing={<Badge n={me.supportUnread} />} />
