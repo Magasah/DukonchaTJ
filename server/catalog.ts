@@ -3,7 +3,7 @@ import type { Db, Tx } from './db.ts';
 import { productPrice, type Pricing } from './pricing.ts';
 import { AppError, getPricing } from './store.ts';
 
-export type InputType = 'tg_username' | 'game_id' | 'tiktok' | 'steam_login' | 'none';
+export type InputType = 'tg_username' | 'game_id' | 'tiktok' | 'steam_login' | 'install_id' | 'none';
 export type Category = {
   id: string; title: string; title_tj: string; subtitle: string; subtitle_tj: string; description: string; icon: string;
   layout: 'packages' | 'listings'; input_type: InputType; input_label: string; input_hint: string;
@@ -12,7 +12,7 @@ export type Category = {
 export type Product = {
   id: number; category_id: string; title: string; title_tj: string; description: string; description_tj: string; images: string[];
   units: number | null; region: string; cost_kop: number | null; cost_dirams: number | null; markup_bps: number | null;
-  price_fixed: number | null; compare_at: number | null; stock: number | null; sold: number; active: boolean; archived: boolean; position: number; cost_estimated: boolean;
+  price_fixed: number | null; compare_at: number | null; stock: number | null; sold: number; active: boolean; archived: boolean; position: number; cost_estimated: boolean; section: string;
 };
 
 /** Проверка ввода покупателя по типу поля. Регулярки свои, админ их не задаёт (без ReDoS). */
@@ -24,6 +24,7 @@ export function cleanInput(type: InputType, raw: unknown): string | null {
   if (type === 'tg_username') return /^[A-Za-z][A-Za-z0-9_]{3,31}$/.test(v) ? v : null;
   if (type === 'tiktok') return /^[A-Za-z0-9_.]{2,24}$/.test(v) ? v : null;
   if (type === 'steam_login') return /^[A-Za-z0-9_.-]{2,64}$/.test(v) ? v : null;
+  if (type === 'install_id') return /^[0-9a-fA-F]{32}$/.test(v) ? v.toLowerCase() : null;
   return null;
 }
 
@@ -41,7 +42,7 @@ export async function shop(db: Db) {
     const price = cat && sellable(p) ? priced(pricing, cat, p) : null;
     if (!cat || !price) return [];
     return [{
-      id: p.id, category_id: p.category_id, title: p.title, title_tj: p.title_tj, image: p.images[0] ?? '', units: p.units, region: p.region,
+      id: p.id, category_id: p.category_id, section: p.section, title: p.title, title_tj: p.title_tj, image: p.images[0] ?? '', units: p.units, region: p.region,
       price: price.price, compare_at: p.compare_at && p.compare_at > price.price ? p.compare_at : null, stock: p.stock,
     }];
   });
@@ -103,7 +104,7 @@ export async function saveCategory(db: Db, id: string, b: Record<string, unknown
     redeem_url: text(b.redeem_url, 200),
   };
   if (!/^[a-z0-9-]{2,32}$/.test(id) || Object.values(fields).some((v) => v === null) || !fields.title ||
-      !['packages', 'listings'].includes(String(b.layout)) || !['tg_username', 'game_id', 'tiktok', 'steam_login', 'none'].includes(String(b.input_type)) ||
+      !['packages', 'listings'].includes(String(b.layout)) || !['tg_username', 'game_id', 'tiktok', 'steam_login', 'install_id', 'none'].includes(String(b.input_type)) ||
       !['manual', 'code'].includes(String(b.delivery)) || optInt(b.markup_bps, 0, 50_000) == null || !Number.isSafeInteger(b.position) || typeof b.active !== 'boolean')
     throw new AppError(400, 'invalid');
   if (fields.icon && !imagePath.test(fields.icon!)) throw new AppError(400, 'image');
@@ -121,14 +122,14 @@ export async function saveCategory(db: Db, id: string, b: Record<string, unknown
 /** Создать/изменить товар. Активировать без закупки или с ценой ниже минимальной нельзя — защита от продажи в минус. */
 export async function saveProduct(db: Db, id: number | null, b: Record<string, unknown>) {
   const title = text(b.title, 120), title_tj = text(b.title_tj, 120), description = text(b.description, 4000), description_tj = text(b.description_tj, 4000);
-  const region = text(b.region, 40);
+  const region = text(b.region, 40), section = text(b.section ?? '', 40);
   const images = Array.isArray(b.images) && b.images.length <= 8 && b.images.every((i) => typeof i === 'string' && imagePath.test(i)) ? b.images as string[] : null;
   const nums = {
     units: optInt(b.units, 1, 100_000_000), cost_kop: optInt(b.cost_kop, 1, 1_000_000_000), cost_dirams: optInt(b.cost_dirams, 1, 1_000_000_000),
     markup_bps: optInt(b.markup_bps, 0, 50_000), price_fixed: optInt(b.price_fixed, 1, 1_000_000_000), compare_at: optInt(b.compare_at, 1, 1_000_000_000),
     stock: optInt(b.stock, 0, 1_000_000),
   };
-  if (!title || title_tj === null || description === null || description_tj === null || region === null || !images ||
+  if (!title || title_tj === null || description === null || description_tj === null || region === null || section === null || !images ||
       Object.values(nums).some((v) => v === undefined) || typeof b.active !== 'boolean' || !Number.isSafeInteger(b.position) || typeof b.category_id !== 'string')
     throw new AppError(400, 'invalid');
   if (nums.cost_kop !== null && nums.cost_dirams !== null) throw new AppError(400, 'cost');
@@ -140,17 +141,17 @@ export async function saveProduct(db: Db, id: number | null, b: Record<string, u
     if (price.fixedTooLow) throw new AppError(400, 'below_cost', { floor: price.floor });
   }
   const values = [b.category_id, title, title_tj || title, description, description_tj, JSON.stringify(images), nums.units, region,
-    nums.cost_kop, nums.cost_dirams, nums.markup_bps, nums.price_fixed, nums.compare_at, nums.stock, b.active, b.position];
+    nums.cost_kop, nums.cost_dirams, nums.markup_bps, nums.price_fixed, nums.compare_at, nums.stock, b.active, b.position, section];
   if (id) {
     const { rowCount } = await db.query(
       `UPDATE products SET cost_estimated = cost_estimated AND cost_kop IS NOT DISTINCT FROM $10 AND cost_dirams IS NOT DISTINCT FROM $11,
          category_id=$2, title=$3, title_tj=$4, description=$5, description_tj=$6, images=$7, units=$8, region=$9, cost_kop=$10, cost_dirams=$11,
-         markup_bps=$12, price_fixed=$13, compare_at=$14, stock=$15, active=$16, position=$17, updated_at=now() WHERE id=$1 AND NOT archived`, [id, ...values]);
+         markup_bps=$12, price_fixed=$13, compare_at=$14, stock=$15, active=$16, position=$17, section=$18, updated_at=now() WHERE id=$1 AND NOT archived`, [id, ...values]);
     if (!rowCount) throw new AppError(404, 'missing');
   } else {
     await db.query(
-      `INSERT INTO products (category_id, title, title_tj, description, description_tj, images, units, region, cost_kop, cost_dirams, markup_bps, price_fixed, compare_at, stock, active, position)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`, values);
+      `INSERT INTO products (category_id, title, title_tj, description, description_tj, images, units, region, cost_kop, cost_dirams, markup_bps, price_fixed, compare_at, stock, active, position, section)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`, values);
   }
   return adminCatalog(db);
 }

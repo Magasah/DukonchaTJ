@@ -155,13 +155,19 @@ export function createBot(db: Db, config: Config): BotHandle {
       const bal = await balance(db, userId);
       await tellUser(userId, `${amount > 0 ? '🎁 Начислено' : '➖ Списано'} <b>${tjs(Math.abs(amount))}</b>\n${esc(note)}\nБаланс: <b>${tjs(bal)}</b>`, 'wallet');
     },
+    async reviewCreated(id) {
+      const r = (await db.query('SELECT r.*, u.first_name, u.username FROM reviews r JOIN users u ON u.id=r.user_id WHERE r.id=$1', [id])).rows[0];
+      if (!r) return;
+      const text = `${'⭐️'.repeat(r.rating)}${'☆'.repeat(5 - r.rating)} <b>Новый отзыв</b>\n${esc(r.title)}\n${who(r)}${r.text ? `\n\n«${esc(r.text)}»` : ''}`;
+      await Promise.all(admins.map((chat) => bot.api.sendMessage(chat, text, { parse_mode: 'HTML', reply_markup: appButton('Отзывы', 'admin/reviews') })));
+    },
     async orderUpdated(id) {
       const card = await orderCard(id);
       if (!card) return;
       await refreshAdminCards('order', String(id), card);
       const o = card.o;
       if (o.status === 'processing') await tellUser(o.user_id, `🔵 Заказ №${o.id} взят в работу\n${esc(o.title)}`, `order/${o.id}`);
-      if (o.status === 'done') await tellUser(o.user_id, `✅ Заказ №${o.id} выполнен!\n${esc(o.title)}${o.delivery ? `\n\nВаш код / данные:\n<code>${esc(o.delivery)}</code>` : ''}\n\nСпасибо за покупку 🙌`, `order/${o.id}`);
+      if (o.status === 'done') await tellUser(o.user_id, `✅ Заказ №${o.id} выполнен!\n${esc(o.title)}${o.delivery ? `\n\nВаш код / данные:\n<code>${esc(o.delivery)}</code>` : ''}\n\nСпасибо за покупку 🙌 Оцените нас — это 10 секунд ⭐️`, `order/${o.id}`);
       if (o.status === 'cancelled') await tellUser(o.user_id, `❌ Заказ №${o.id} отменён: ${esc(o.cancel_reason)}\n${tjs(o.price)} вернулись на баланс.`, `order/${o.id}`);
     },
   };

@@ -7,6 +7,7 @@ export type Notifier = {
   supportMessage(ticketId: number, text: string): Promise<void>;   // админу: новый вопрос
   supportReply(userId: string, text: string): Promise<void>;        // пользователю: ответ оператора
   balanceAdjusted(userId: string, amount: number, note: string): Promise<void>;
+  reviewCreated(reviewId: number): Promise<void>;
 };
 
 export const logNotifier: Notifier = {
@@ -17,6 +18,7 @@ export const logNotifier: Notifier = {
   async supportMessage(id) { console.log('[notify] support message in ticket', id); },
   async supportReply(userId) { console.log('[notify] support reply to', userId); },
   async balanceAdjusted(userId, amount) { console.log('[notify] balance adjusted', userId, amount); },
+  async reviewCreated(id) { console.log('[notify] review', id); },
 };
 
 /** Уведомление не должно ломать операцию с деньгами: ошибки только логируем. */

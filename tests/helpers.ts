@@ -27,16 +27,18 @@ export async function setup() {
     async supportMessage(id) { events.push('support:' + id); },
     async supportReply(userId) { events.push('reply:' + userId); },
     async balanceAdjusted(userId, amount) { events.push(`adjust:${userId}:${amount}`); },
+    async reviewCreated(id) { events.push('review:' + id); },
   };
   const config = loadConfig({ DATABASE_URL: url, BOT_TOKEN, ADMIN_IDS: ADMIN, SESSION_SECRET: 'x'.repeat(40), NODE_ENV: 'test' });
   const server = createApp(db, config, notifier).listen(0, '127.0.0.1');
   await new Promise((resolve) => server.once('listening', resolve));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`;
 
-  async function login(id: string, username = 'user' + id) {
+  async function login(id: string, username = 'user' + id, acceptTerms = true) {
     const res = await fetch(base + '/auth', { method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ initData: signInitData({ id: Number(id), first_name: 'Test', username }, BOT_TOKEN) }) });
     const { token } = await res.json();
+    if (acceptTerms) await fetch(base + '/me/terms', { method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: JSON.stringify({ version: 1, adult: true }) });
     const call = async (path: string, method = 'GET', body?: unknown, type = 'application/json') => {
       const r = await fetch(base + path, { method, headers: { authorization: 'Bearer ' + token, ...(body ? { 'content-type': type } : {}) },
         body: body === undefined ? undefined : Buffer.isBuffer(body) ? new Uint8Array(body) : JSON.stringify(body) });

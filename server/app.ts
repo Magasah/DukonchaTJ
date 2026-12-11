@@ -14,7 +14,11 @@ import {
 import {
   adminReply, adminTicket, adminTickets, allBanners, closeTicket, getApp, liveBanners, myTicket, saveApp, saveBanner, saveMedia,
   searchUsers, setBlocked, setNote, userMessage, userProfile, type AppSettings,
+  addReview, adminReviews, moderateReview, pendingReview, publicReviews, skipReview,
 } from './features.ts';
+
+/** Версия правил. Подняли — все покупатели примут их заново перед следующей покупкой. */
+export const TERMS_VERSION = 1;
 import { getRateSettings, refreshRate, saveRateSettings } from './rates.ts';
 import { adminCatalog, archiveProduct, previewPrice, saveCategory, saveProduct, shop, shopProduct } from './catalog.ts';
 
@@ -84,7 +88,7 @@ export function createApp(db: Db, config: Config, notifier: Notifier, extra?: (a
   // Оформление и баннеры — до входа, чтобы первый экран рисовался сразу в нужном стиле.
   app.get('/api/config', route(async (_req, res) => {
     const s = await appSettings();
-    res.json({ season: s.season, effects: s.effects, maintenance: s.maintenance, maintenanceText: s.maintenanceText, banners: await liveBanners(db, s.season) });
+    res.json({ season: s.season, effects: s.effects, maintenance: s.maintenance, maintenanceText: s.maintenanceText, contacts: s.contacts, termsVersion: TERMS_VERSION, banners: await liveBanners(db, s.season) });
   }));
 
   /* ---------- вход ---------- */
@@ -123,14 +127,26 @@ export function createApp(db: Db, config: Config, notifier: Notifier, extra?: (a
 
   /* ---------- покупатель ---------- */
   app.get('/api/me', route(async (req, res) => {
-    const user = (await db.query('SELECT id, username, first_name, last_name, photo_url, lang, blocked, block_reason FROM users WHERE id=$1', [req.userId])).rows[0];
+    const user = (await db.query('SELECT id, username, first_name, last_name, photo_url, lang, blocked, block_reason, terms_version FROM users WHERE id=$1', [req.userId])).rows[0];
     if (!user) throw new AppError(401, 'auth');
-    const [bal, open, pricing, s, unread] = await Promise.all([
+    const [bal, open, pricing, s, unread, review] = await Promise.all([
       balance(db, req.userId), openTopup(db, req.userId), getPricing(db), appSettings(),
-      db.query("SELECT COALESCE(SUM(unread_user),0)::int AS n FROM support_tickets WHERE user_id=$1", [req.userId])]);
+      db.query("SELECT COALESCE(SUM(unread_user),0)::int AS n FROM support_tickets WHERE user_id=$1", [req.userId]), pendingReview(db, req.userId)]);
     res.json({ user, balance: bal, isAdmin: req.isAdmin, openTopup: open, support: pricing.support, supportUnread: unread.rows[0].n, botUsername: botUsername(),
+      pendingReview: review, termsVersion: TERMS_VERSION, needsTerms: !req.isAdmin && user.terms_version < TERMS_VERSION,
       app: { season: s.season, effects: s.effects, maintenance: s.maintenance, maintenanceText: s.maintenanceText, supportGreeting: s.supportGreeting } });
   }));
+  // Принятие правил: подтверждение 18+ и согласие с офертой.
+  app.post('/api/me/terms', route(async (req, res) => {
+    if (req.body?.version !== TERMS_VERSION || req.body?.adult !== true) throw new AppError(400, 'terms');
+    await db.query('UPDATE users SET terms_version=$2, terms_accepted_at=now() WHERE id=$1', [req.userId, TERMS_VERSION]);
+    res.json({ ok: true });
+  }));
+  const requireTerms = async (req: Request) => {
+    if (req.isAdmin) return;
+    const row = (await db.query('SELECT terms_version FROM users WHERE id=$1', [req.userId])).rows[0];
+    if (!row || row.terms_version < TERMS_VERSION) throw new AppError(403, 'terms');
+  };
   app.patch('/api/me', route(async (req, res) => {
     if (!['ru', 'tj'].includes(req.body?.lang)) throw new AppError(400, 'lang');
     await db.query('UPDATE users SET lang=$2 WHERE id=$1', [req.userId, req.body.lang]);
@@ -158,12 +174,24 @@ export function createApp(db: Db, config: Config, notifier: Notifier, extra?: (a
     res.json(row);
   }));
   app.post('/api/orders', route(async (req, res) => {
+    await requireTerms(req);
     const { order, replay } = await createOrder(db, req.userId, { ...req.body, requestKey: requestKey(req.body?.requestKey) });
     if (!replay) safe(notifier.orderCreated(order.id));
     res.status(replay ? 200 : 201).json({ order, balance: await balance(db, req.userId) });
   }));
 
   const linkFor = async (t: { method_id: string; pay_amount: number }) => appLink((await methods(db, false)).find((m) => m.id === t.method_id)?.app_link ?? '', t.pay_amount);
+  app.post('/api/orders/:id/review', route(async (req, res) => {
+    const id = await addReview(db, req.userId, Number(param(req, 'id')) || 0, req.body?.rating, req.body?.text);
+    safe(notifier.reviewCreated(id));
+    res.json({ ok: true });
+  }));
+  app.post('/api/orders/:id/review/skip', route(async (req, res) => { await skipReview(db, req.userId, Number(param(req, 'id')) || 0); res.json({ ok: true }); }));
+  app.get('/api/reviews', route(async (req, res) => {
+    const category = typeof req.query.category === 'string' && /^[a-z0-9-]{2,32}$/.test(req.query.category) ? req.query.category : undefined;
+    res.json(await publicReviews(db, category));
+  }));
+
   app.get('/api/wallet', route(async (req, res) => {
     const [bal, list, open, topups, moves] = await Promise.all([
       balance(db, req.userId), methods(db), openTopup(db, req.userId), userTopups(db, req.userId), history(db, req.userId)]);
@@ -174,6 +202,7 @@ export function createApp(db: Db, config: Config, notifier: Notifier, extra?: (a
     });
   }));
   app.post('/api/topups', route(async (req, res) => {
+    await requireTerms(req);
     const topup = await createTopup(db, req.userId, req.body?.amount, String(req.body?.methodId ?? ''), requestKey(req.body?.requestKey));
     res.status(201).json({ ...topup, app_link: await linkFor(topup) });
   }));
@@ -298,6 +327,8 @@ export function createApp(db: Db, config: Config, notifier: Notifier, extra?: (a
   app.put('/api/admin/products/:id', route(async (req, res) => { res.json(await saveProduct(db, Number(param(req, 'id')) || -1, req.body ?? {})); }));
   app.post('/api/admin/products/:id/archive', route(async (req, res) => { res.json(await archiveProduct(db, Number(param(req, 'id')) || 0)); }));
 
+  app.get('/api/admin/reviews', route(async (_req, res) => { res.json(await adminReviews(db)); }));
+  app.put('/api/admin/reviews/:id', route(async (req, res) => { res.json(await moderateReview(db, Number(param(req, 'id')) || 0, req.body ?? {})); }));
   app.get('/api/admin/app', route(async (_req, res) => { res.json(await getApp(db)); }));
   app.put('/api/admin/app', route(async (req, res) => { const value = await saveApp(db, req.body); appCache = null; res.json(value); }));
 

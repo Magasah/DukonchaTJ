@@ -150,7 +150,8 @@ export async function reviewTopup(db: Db, topupId: string, adminId: string, deci
 
 const orderFields = `id, kind, units, recipient, title, price, status, cancel_reason, created_at, updated_at, product_id, category_id, delivery,
   (SELECT icon FROM categories c WHERE c.id = orders.category_id) AS icon,
-  (SELECT redeem_url FROM categories c WHERE c.id = orders.category_id) AS redeem_url`;
+  (SELECT redeem_url FROM categories c WHERE c.id = orders.category_id) AS redeem_url,
+  (SELECT rating FROM reviews r WHERE r.order_id = orders.id) AS my_rating`;
 const titles: Record<Kind, (n: number) => string> = {
   stars: (n) => `${n.toLocaleString('ru-RU')} Telegram Stars`,
   premium: (n) => `Telegram Premium · ${n} мес.`,

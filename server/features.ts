@@ -9,16 +9,19 @@ export const seasons = ['default', 'winter', 'spring', 'summer', 'autumn'] as co
 export type Season = typeof seasons[number];
 export type AppSettings = {
   season: Season;          // оформление для всех
+  contacts: { email: string; telegram: string; channel: string; instagram: string; tiktok: string };
   effects: boolean;        // снег/лепестки/листья поверх экрана
   maintenance: boolean;    // режим обслуживания
   maintenanceText: string;
   supportGreeting: string; // первое сообщение помощника, пусто = стандартное
 };
-export const defaultApp: AppSettings = { season: 'default', effects: true, maintenance: false, maintenanceText: '', supportGreeting: '' };
+export const defaultApp: AppSettings = { season: 'default', effects: true, maintenance: false, maintenanceText: '', supportGreeting: '',
+  contacts: { email: 'mcodetajik@gmail.com', telegram: 'vvewrix', channel: '', instagram: '', tiktok: '' } };
 
 export async function getApp(db: Db): Promise<AppSettings> {
   const { rows } = await db.query("SELECT value FROM settings WHERE key='app'");
-  return { ...defaultApp, ...(rows[0]?.value ?? {}) };
+  const value = rows[0]?.value ?? {};
+  return { ...defaultApp, ...value, contacts: { ...defaultApp.contacts, ...(value.contacts ?? {}) } };
 }
 
 export async function saveApp(db: Db, input: unknown): Promise<AppSettings> {
@@ -26,7 +29,14 @@ export async function saveApp(db: Db, input: unknown): Promise<AppSettings> {
   if (!v || !seasons.includes(v.season) || typeof v.effects !== 'boolean' || typeof v.maintenance !== 'boolean' ||
       typeof v.maintenanceText !== 'string' || v.maintenanceText.length > 500 ||
       typeof v.supportGreeting !== 'string' || v.supportGreeting.length > 500) throw new AppError(400, 'invalid');
-  const value: AppSettings = { season: v.season, effects: v.effects, maintenance: v.maintenance, maintenanceText: v.maintenanceText.trim(), supportGreeting: v.supportGreeting.trim() };
+  const c = (v.contacts ?? {}) as Record<string, unknown>;
+  const str = (x: unknown, re: RegExp) => { const t = typeof x === 'string' ? x.trim() : ''; if (t && !re.test(t)) throw new AppError(400, 'contacts'); return t; };
+  const url = /^https:\/\/[^\s"'<>]{4,200}$/;
+  const contacts = {
+    email: str(c.email, /^[^\s@]{1,64}@[^\s@]{1,190}\.[a-z]{2,}$/i), telegram: str(c.telegram, /^@?[A-Za-z][A-Za-z0-9_]{4,31}$/).replace(/^@/, ''),
+    channel: str(c.channel, url), instagram: str(c.instagram, url), tiktok: str(c.tiktok, url),
+  };
+  const value: AppSettings = { season: v.season, effects: v.effects, maintenance: v.maintenance, maintenanceText: v.maintenanceText.trim(), supportGreeting: v.supportGreeting.trim(), contacts };
   await db.query(`INSERT INTO settings (key, value) VALUES ('app', $1) ON CONFLICT (key) DO UPDATE SET value=$1, version=settings.version+1, updated_at=now()`, [value]);
   return value;
 }
@@ -182,4 +192,58 @@ export async function setBlocked(db: Db, id: string, blocked: boolean, reason: s
 
 export async function setNote(db: Db, id: string, note: string) {
   await db.query('UPDATE users SET admin_note=$2 WHERE id=$1', [id, note.slice(0, 1000)]);
+}
+
+/* ---------- отзывы ---------- */
+/** Имя для публичного отзыва: «Муҳаммад М.» — без username и фамилии полностью. */
+const publicName = `trim(u.first_name || ' ' || CASE WHEN u.last_name <> '' THEN left(u.last_name, 1) || '.' ELSE '' END)`;
+
+export async function addReview(db: Db, userId: string, orderId: number, rating: unknown, text: unknown) {
+  if (!Number.isSafeInteger(rating) || (rating as number) < 1 || (rating as number) > 5) throw new AppError(400, 'rating');
+  const clean = typeof text === 'string' ? text.trim().slice(0, 1000) : '';
+  const order = (await db.query('SELECT id, status, title, category_id, kind FROM orders WHERE id=$1 AND user_id=$2', [orderId, userId])).rows[0];
+  if (!order) throw new AppError(404, 'missing');
+  if (order.status !== 'done') throw new AppError(409, 'not_done');
+  const { rows } = await db.query(
+    `INSERT INTO reviews (order_id, user_id, rating, text, title, category_id, kind) VALUES ($1,$2,$3,$4,$5,$6,$7)
+     ON CONFLICT (order_id) DO NOTHING RETURNING id`, [orderId, userId, rating, clean, order.title, order.category_id, order.kind]);
+  if (!rows[0]) throw new AppError(409, 'duplicate');
+  return rows[0].id as number;
+}
+
+export async function skipReview(db: Db, userId: string, orderId: number) {
+  await db.query('UPDATE orders SET review_skipped=true WHERE id=$1 AND user_id=$2', [orderId, userId]);
+}
+
+/** Последний выполненный заказ без отзыва (за 14 дней) — для окна «Оцените покупку». */
+export async function pendingReview(db: Db, userId: string) {
+  return (await db.query(
+    `SELECT o.id, o.title, o.kind, (SELECT icon FROM categories c WHERE c.id=o.category_id) AS icon FROM orders o
+     WHERE o.user_id=$1 AND o.status='done' AND NOT o.review_skipped AND o.updated_at > now() - interval '14 days'
+       AND NOT EXISTS (SELECT 1 FROM reviews r WHERE r.order_id=o.id) ORDER BY o.updated_at DESC LIMIT 1`, [userId])).rows[0] ?? null;
+}
+
+export async function publicReviews(db: Db, category?: string) {
+  const filter = category ? 'AND r.category_id = $1' : '';
+  const params = category ? [category] : [];
+  const [stats, items] = await Promise.all([
+    db.query(`SELECT COUNT(*)::int AS count, COALESCE(ROUND(AVG(rating)::numeric, 2), 0)::float AS avg,
+                COUNT(*) FILTER (WHERE rating=5)::int AS r5, COUNT(*) FILTER (WHERE rating=4)::int AS r4, COUNT(*) FILTER (WHERE rating=3)::int AS r3,
+                COUNT(*) FILTER (WHERE rating=2)::int AS r2, COUNT(*) FILTER (WHERE rating=1)::int AS r1
+              FROM reviews r WHERE NOT hidden ${filter}`, params),
+    db.query(`SELECT r.id, r.rating, r.text, r.title, r.admin_reply, r.created_at, ${publicName} AS name, u.photo_url
+              FROM reviews r JOIN users u ON u.id=r.user_id WHERE NOT r.hidden ${filter} ORDER BY r.created_at DESC LIMIT 50`, params),
+  ]);
+  return { ...stats.rows[0], items: items.rows };
+}
+
+export async function adminReviews(db: Db) {
+  return (await db.query(`SELECT r.*, u.first_name, u.username FROM reviews r JOIN users u ON u.id=r.user_id ORDER BY r.created_at DESC LIMIT 200`)).rows;
+}
+
+export async function moderateReview(db: Db, id: number, b: Record<string, unknown>) {
+  if (typeof b.hidden !== 'boolean' || typeof b.admin_reply !== 'string' || b.admin_reply.length > 1000) throw new AppError(400, 'invalid');
+  const { rowCount } = await db.query('UPDATE reviews SET hidden=$2, admin_reply=$3 WHERE id=$1', [id, b.hidden, b.admin_reply.trim()]);
+  if (!rowCount) throw new AppError(404, 'missing');
+  return adminReviews(db);
 }
