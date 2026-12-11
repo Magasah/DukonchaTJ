@@ -7,18 +7,23 @@ import { haptic } from '../lib/telegram';
 export { Icon };
 
 /* ---------- контекст приложения ---------- */
+export type Season = 'default' | 'winter' | 'spring' | 'summer' | 'autumn';
+export type AppConfig = { season: Season; effects: boolean; maintenance: boolean; maintenanceText: string; supportGreeting?: string };
 export type Me = {
-  user: { id: string; username: string; first_name: string; last_name: string; photo_url: string; lang: Lang };
-  balance: number; isAdmin: boolean; support: string;
+  user: { id: string; username: string; first_name: string; last_name: string; photo_url: string; lang: Lang; blocked: boolean; block_reason: string };
+  balance: number; isAdmin: boolean; support: string; supportUnread: number; app: AppConfig;
   openTopup: { id: string; status: 'draft' | 'pending'; amount: number } | null;
 };
-type Ctx = { t: Dict; lang: Lang; me: Me; reloadMe(): void; toast(text: string, kind?: 'ok' | 'error'): void };
+export type Banner = { id: number; title: string; subtitle: string; image: string; link: string; is_ad: boolean; advertiser: string };
+type Ctx = { t: Dict; lang: Lang; me: Me; banners: Banner[]; reloadMe(): void; toast(text: string, kind?: 'ok' | 'error'): void };
 export const AppContext = createContext<Ctx>(null as unknown as Ctx);
 export const useApp = () => useContext(AppContext);
 
 export function errorText(t: Dict, error: unknown): string {
   const code = error instanceof ApiError ? error.code : 'server';
-  return ({ network: t.errNetwork, auth: t.errAuth, image: t.errImage, too_large: t.errImage, topup_pending: t.errPending, rate: t.errRate } as Record<string, string>)[code] ?? t.errServer;
+  if (code === 'min_amount' && error instanceof ApiError) return t.minAmount.replace('{amount}', `${(error.data.min as number) / 100} TJS`);
+  return ({ network: t.errNetwork, auth: t.errAuth, image: t.errImage, too_large: t.errImage, topup_pending: t.errPending, rate: t.errRate,
+    method_paused: t.methodPaused, maintenance: t.maintenanceTitle, blocked: t.blockedTitle } as Record<string, string>)[code] ?? t.errServer;
 }
 
 /* ---------- экран ---------- */
@@ -143,9 +148,9 @@ export function Sheet({ title, onClose, children }: { title?: ReactNode; onClose
 
 /* ---------- статус ---------- */
 const tones: Record<string, string> = { paid: 'warning', processing: 'info', done: 'success', cancelled: 'danger', draft: 'neutral', pending: 'warning', approved: 'success', rejected: 'danger' };
-export function Status({ status }: { status: string }) {
+export function Status({ status, label, tone }: { status?: string; label?: string; tone?: 'success' | 'warning' | 'danger' | 'info' | 'neutral' }) {
   const { t } = useApp();
-  return <span className={'status ' + (tones[status] ?? '')}>{(t as Record<string, string>)['st_' + status] ?? status}</span>;
+  return <span className={'status ' + (tone ?? tones[status ?? ''] ?? '')}>{label ?? (t as Record<string, string>)['st_' + status] ?? status}</span>;
 }
 
 /* ---------- пусто / загрузка / ошибка ---------- */
@@ -186,6 +191,8 @@ export function CopyButton({ text }: { text: string }) {
   const { t, toast } = useApp();
   return <button type="button" className="copy-btn" aria-label={t.copy} onClick={async () => { if (await copyText(text)) toast(t.copied); }}><Icon name="copy" /></button>;
 }
+
+export const Badge = ({ n }: { n: number }) => n > 0 ? <span className="badge">{n > 99 ? '99+' : n}</span> : null;
 
 /* ---------- таббар ---------- */
 export function TabBar({ active }: { active: string }) {

@@ -1,26 +1,63 @@
 import { useEffect, useState } from 'react';
 import { api, imageUrl } from '../lib/api';
 import { date, num, tjs } from '../lib/format';
-import { go, useQuery } from '../lib/hooks';
-import { Button, Card, Empty, ErrorState, Field, Group, Icon, Row, Screen, Segmented, Sheet, Skeleton, Status, Switch, Tile, errorText, useApp } from '../ui';
+import { useQuery } from '../lib/hooks';
+import { Badge, Button, Card, Empty, ErrorState, Field, Group, Icon, Row, Screen, Segmented, Sheet, Skeleton, Status, Tile, errorText, useApp } from '../ui';
+import { AppSettingsForm, BannersAdmin, Chat, Chats, UserProfile, Users } from './AdminMore';
 import { kindTile, type Order } from './Orders';
 
-type AdminTopup = { id: string; amount: number; method_name: string; status: string; reason: string; submitted_at: string; created_at: string; user_id: string; username: string; first_name: string };
+type AdminTopup = { id: string; amount: number; fee: number; pay_amount: number; method_name: string; status: string; reason: string; submitted_at: string; created_at: string; user_id: string; username: string; first_name: string };
 type AdminOrder = Order & { cost: number; profit: number; user_id: string; username: string; first_name: string };
-type Overview = { topups: AdminTopup[]; orders: AdminOrder[]; stats: { users: number; revenue: number; profit: number; balances: number; revenue_day: number } };
-type Tab = 'receipts' | 'orders' | 'prices' | 'methods';
+export type Stats = { users: number; users_day: number; revenue: number; profit: number; balances: number; revenue_day: number; pending_topups: number; open_orders: number; unread_chats: number };
+type Overview = { topups: AdminTopup[]; orders: AdminOrder[]; stats: Stats };
 
 const rejectReasons = ['Деньги не поступили', 'Сумма не совпадает с заявкой', 'Чек недействителен', 'Этот чек уже использован'];
 const cancelReasons = ['Временно нет в наличии', 'Неверный получатель', 'Отменено продавцом'];
+const titles: Record<string, string> = {
+  receipts: 'Чеки', orders: 'Заказы', chats: 'Чаты поддержки', chat: 'Чат', users: 'Пользователи', user: 'Профиль',
+  banners: 'Баннеры и реклама', prices: 'Цены', methods: 'Реквизиты', settings: 'Оформление и режимы',
+};
 
-export function Admin({ tab }: { tab: Tab }) {
+/** Маршруты: admin, admin/receipts, admin/chat/12, admin/user/123… */
+export function Admin({ section, id }: { section: string; id: string }) {
   const { t, me } = useApp();
   if (!me.isAdmin) return <Screen back=""><Empty icon="shield" title="403" /></Screen>;
-  return <Screen title={t.admin} back="profile" tabs={false}>
-    <Segmented value={tab} onChange={(v) => go('admin/' + v, true)} options={[
-      { value: 'receipts', label: t.receipts }, { value: 'orders', label: t.orders }, { value: 'prices', label: t.prices }, { value: 'methods', label: t.methods }]} />
-    {tab === 'receipts' || tab === 'orders' ? <Queue tab={tab} /> : tab === 'prices' ? <PricingForm /> : <Methods />}
+  if (!section) return <Screen title={t.admin} back="profile" tabs={false}><AdminHome /></Screen>;
+  const back = section === 'chat' ? 'admin/chats' : section === 'user' ? 'admin/users' : 'admin';
+  return <Screen title={titles[section] ?? t.admin} back={back} tabs={false}>
+    {section === 'receipts' || section === 'orders' ? <Queue tab={section} />
+      : section === 'prices' ? <PricingForm /> : section === 'methods' ? <Methods />
+      : section === 'chats' ? <Chats /> : section === 'chat' ? <Chat id={Number(id)} />
+      : section === 'users' ? <Users /> : section === 'user' ? <UserProfile id={id} />
+      : section === 'banners' ? <BannersAdmin /> : section === 'settings' ? <AppSettingsForm /> : <Empty icon="alert" title="404" />}
   </Screen>;
+}
+
+function AdminHome() {
+  const data = useQuery<Overview>('/admin/overview', { poll: 15000 });
+  if (data.error && !data.data) return <ErrorState error={data.error} retry={data.reload} />;
+  if (!data.data) return <Skeleton height={300} />;
+  const s = data.data.stats;
+  return <>
+    <div className="stats">
+      <div className="stat"><span className="t-foot">Выручка за сутки</span><b>{tjs(s.revenue_day)}</b></div>
+      <div className="stat"><span className="t-foot">Прибыль всего</span><b>{tjs(s.profit)}</b></div>
+      <div className="stat"><span className="t-foot">Покупателей</span><b>{num(s.users)} <small className="t-foot">+{s.users_day}</small></b></div>
+      <div className="stat"><span className="t-foot">На балансах</span><b>{tjs(s.balances)}</b></div>
+    </div>
+    <Group header="Работа">
+      <Row href="#/admin/receipts" icon={<Tile icon="receipt" tone="orange" />} title="Чеки" trailing={<Badge n={s.pending_topups} />} />
+      <Row href="#/admin/orders" icon={<Tile icon="bag" tone="green" />} title="Заказы" trailing={<Badge n={s.open_orders} />} />
+      <Row href="#/admin/chats" icon={<Tile icon="chat" tone="indigo" />} title="Чаты поддержки" trailing={<Badge n={s.unread_chats} />} />
+      <Row href="#/admin/users" icon={<Tile icon="users" tone="blue" />} title="Пользователи" />
+    </Group>
+    <Group header="Магазин">
+      <Row href="#/admin/banners" icon={<Tile icon="image" tone="red" />} title="Баннеры и реклама" />
+      <Row href="#/admin/prices" icon={<Tile icon="tag" tone="green" />} title="Цены и комиссии" />
+      <Row href="#/admin/methods" icon={<Tile icon="bank" tone="gray" />} title="Реквизиты и банки" />
+      <Row href="#/admin/settings" icon={<Tile icon="sparkles" tone="indigo" />} title="Оформление и режимы" sub="Сезонный стиль, обслуживание" />
+    </Group>
+  </>;
 }
 
 /* ---------- очередь чеков и заказов ---------- */
@@ -32,7 +69,7 @@ function Queue({ tab }: { tab: 'receipts' | 'orders' }) {
   const [act, setAct] = useState<AdminOrder | null>(null);
   if (data.error && !data.data) return <ErrorState error={data.error} retry={data.reload} />;
   if (!data.data) return <Skeleton height={300} />;
-  const { topups, orders, stats } = data.data;
+  const { topups, orders } = data.data;
 
   async function review(id: string, decision: 'approved' | 'rejected', reason = '') {
     try { await api(`/admin/topups/${id}/review`, { body: { decision, reason } }); toast(decision === 'approved' ? t.st_approved : t.st_rejected); setReject(null); await data.reload(); }
@@ -46,17 +83,11 @@ function Queue({ tab }: { tab: 'receipts' | 'orders' }) {
 
   const who = (x: { first_name: string; username: string; user_id: string }) => `${x.first_name || 'ID ' + x.user_id}${x.username ? ' @' + x.username : ''}`;
   return <>
-    <div className="stats">
-      <div className="stat"><span className="t-foot">Выручка за сутки</span><b>{tjs(stats.revenue_day)}</b></div>
-      <div className="stat"><span className="t-foot">Прибыль всего</span><b>{tjs(stats.profit)}</b></div>
-      <div className="stat"><span className="t-foot">Покупателей</span><b>{num(stats.users)}</b></div>
-      <div className="stat"><span className="t-foot">На балансах</span><b>{tjs(stats.balances)}</b></div>
-    </div>
 
     {tab === 'receipts' && (topups.length ? <Group header={t.receipts}>{topups.map((x) =>
       <div key={x.id}>
-        <Row icon={<Tile icon="receipt" tone={x.status === 'pending' ? 'orange' : 'gray'} />} title={<>{tjs(x.amount)} · {x.method_name}</>}
-          sub={<>{who(x)} · {date(x.submitted_at ?? x.created_at, lang)}{x.reason ? ' · ' + x.reason : ''}</>}
+        <Row icon={<Tile icon="receipt" tone={x.status === 'pending' ? 'orange' : 'gray'} />} title={<>{tjs(x.pay_amount)} · {x.method_name}</>}
+          sub={<><a href={'#/admin/user/' + x.user_id}>{who(x)}</a> · {date(x.submitted_at ?? x.created_at, lang)}{x.fee ? ` · на баланс ${tjs(x.amount)}` : ''}{x.reason ? ' · ' + x.reason : ''}</>}
           trailing={<Status status={x.status} />} />
         <div className="row-actions">
           <Button small variant="secondary" icon={<Icon name="image" />} onClick={() => show(x.id)}>Чек</Button>
@@ -186,7 +217,8 @@ function PkgRow({ units, kop, onChange, onRemove }: { units: number; kop: number
 }
 
 /* ---------- реквизиты ---------- */
-type Method = { id: string; name: string; logo: string; details: string; recipient: string; app_link: string; note: string; enabled: boolean; position: number };
+type Method = { id: string; name: string; logo: string; details: string; recipient: string; app_link: string; note: string;
+  status: 'active' | 'paused' | 'hidden'; fee_bps: number; min_amount: number; paused_text: string; position: number };
 const logos = ['/cards/alif.svg', '/cards/dc_city.svg', '/cards/mastercard.svg', '/cards/yoomoney.svg'];
 
 function Methods() {
@@ -195,29 +227,38 @@ function Methods() {
   if (!data.data) return <Skeleton height={300} />;
   return <>
     {data.data.map((m) => <MethodCard key={m.id} method={m} saved={data.reload} />)}
-    <span className="t-foot" style={{ padding: '0 16px' }}>Ссылка банка открывает приложение. <b>{'{amount}'}</b> заменится суммой, например DC: https://pay.dc.tj/?a=НОМЕР&amp;s={'{amount}'}&amp;c=&amp;f1=133</span>
+    <span className="t-foot" style={{ padding: '0 16px' }}>Ссылка банка открывает приложение. <b>{'{amount}'}</b> заменится суммой к переводу, например DC: https://pay.dc.tj/?a=НОМЕР&amp;s={'{amount}'}&amp;c=&amp;f1=133</span>
   </>;
 }
 
 function MethodCard({ method, saved }: { method: Method; saved(): void }) {
   const { t, toast } = useApp();
   const [m, setM] = useState(method);
+  const [fee, setFee] = useState(String(method.fee_bps / 100).replace('.', ','));
+  const [min, setMin] = useState(String(method.min_amount / 100).replace('.', ','));
   const set = (patch: Partial<Method>) => setM({ ...m, ...patch });
-  async function save() {
-    try { await api('/admin/methods/' + m.id, { method: 'PUT', body: m }); toast(t.saved); saved(); }
+  async function save(next = m) {
+    const body = { ...next, fee_bps: toBps(fee), min_amount: toKop(min) };
+    try { await api('/admin/methods/' + m.id, { method: 'PUT', body }); setM(body); toast(t.saved); saved(); }
     catch (error) { toast(errorText(t, error), 'error'); }
   }
+  // Быстрое переключение статуса сохраняется сразу — у всех покупателей банк станет «временно не работает».
+  const quick = (status: Method['status']) => { const next = { ...m, status }; setM(next); void save(next); };
   return <Card>
-    <div className="card-row">
-      <div className="card-row" style={{ justifyContent: 'flex-start' }}><Tile img={m.logo} tone="white" /><b>{m.name}</b></div>
-      <Switch label="Включено" checked={m.enabled} onChange={(v) => set({ enabled: v })} />
-    </div>
-    <Field label="Название" value={m.name} onChange={(v) => set({ name: v })} />
+    <div className="card-row" style={{ justifyContent: 'flex-start' }}><Tile img={m.logo} tone="white" /><b style={{ flex: 1 }}>{m.name}</b>
+      <Status label={m.status === 'active' ? 'Работает' : m.status === 'paused' ? 'Не работает' : 'Скрыт'} tone={m.status === 'active' ? 'success' : m.status === 'paused' ? 'danger' : 'neutral'} /></div>
+    <Segmented value={m.status} onChange={quick} options={[{ value: 'active', label: 'Работает' }, { value: 'paused', label: 'Не работает' }, { value: 'hidden', label: 'Скрыт' }]} />
+    {m.status === 'paused' && <Field label="Что увидят покупатели" value={m.paused_text} onChange={(v) => set({ paused_text: v })} placeholder={t.methodPaused} />}
     <Field label="Номер телефона / карты" value={m.details} onChange={(v) => set({ details: v })} inputMode="numeric" />
     <Field label="Получатель (имя)" value={m.recipient} onChange={(v) => set({ recipient: v })} />
+    <div className="btn-row">
+      <Field label="Комиссия банка, %" value={fee} onChange={(v) => setFee(v.replace(/[^\d.,]/g, ''))} inputMode="decimal" hint={`со 100 TJS: ${tjs(Math.ceil(10000 * toBps(fee || '0') / 10000))}`} />
+      <Field label="Минимум, TJS" value={min} onChange={(v) => setMin(v.replace(/[^\d.,]/g, ''))} inputMode="decimal" />
+    </div>
+    <Field label="Название" value={m.name} onChange={(v) => set({ name: v })} />
     <Field label="Ссылка банка (необязательно)" value={m.app_link} onChange={(v) => set({ app_link: v.trim() })} placeholder="https://…" />
     <Field label="Подсказка покупателю" value={m.note} onChange={(v) => set({ note: v })} />
     <div className="chips">{logos.map((l) => <button key={l} type="button" className="chip" aria-pressed={m.logo === l} onClick={() => set({ logo: l })}><img src={l} alt="" style={{ height: 22 }} /></button>)}</div>
-    <Button variant="secondary" onClick={save}>{t.save}</Button>
+    <Button variant="secondary" onClick={() => save()}>{t.save}</Button>
   </Card>;
 }

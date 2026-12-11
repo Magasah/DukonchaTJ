@@ -6,7 +6,9 @@ import { dictionaries, type Lang } from './i18n';
 import { api } from './lib/api';
 import { go, useKeyboardFlag, useOnResume, useRoute } from './lib/hooks';
 import { initTelegram, paintChrome, tg } from './lib/telegram';
-import { AppContext, ErrorState, Skeleton, TabBar, useToastState, type Me } from './ui';
+import { AppContext, Button, ErrorState, Icon, Skeleton, TabBar, useToastState, type AppConfig, type Banner, type Me } from './ui';
+import { SeasonEffects } from './ui/Decor';
+import { Support } from './screens/Support';
 import { Admin } from './screens/Admin';
 import { Buy } from './screens/Buy';
 import { Home } from './screens/Home';
@@ -44,6 +46,13 @@ function App() {
   useKeyboardFlag();
   const [lang, setLangState] = useState<Lang>(() => (readLocal('dk-lang') as Lang) || 'ru');
   const [me, setMe] = useState<Me | null>(null);
+  // Оформление и баннеры грузим без входа — первый экран сразу в стиле сезона.
+  const [config, setConfig] = useState<(AppConfig & { banners: Banner[] }) | null>(null);
+  const [decor, setDecorState] = useState(() => readLocal('dk-decor') !== 'off');
+  const setDecor = (v: boolean) => { writeLocal('dk-decor', v ? 'on' : 'off'); setDecorState(v); };
+  const loadConfig = useCallback(() => { fetch('/api/config').then((r) => r.json()).then(setConfig).catch(() => {}); }, []);
+  useEffect(loadConfig, [loadConfig]);
+  useOnResume(loadConfig);
   const [error, setError] = useState<unknown>(null);
   const t = dictionaries[lang];
 
@@ -58,7 +67,8 @@ function App() {
   // Нативная кнопка «Назад» Telegram на внутренних экранах.
   const [first = '', second] = route.parts;
   const isTab = tabs.has(first) && !second;
-  const backTo = first === 'order' ? 'orders' : first === 'admin' ? 'profile' : first === 'wallet' ? 'wallet' : '';
+  const backTo = first === 'order' ? 'orders' : first === 'wallet' ? 'wallet'
+    : first === 'admin' ? (!second ? 'profile' : second === 'chat' ? 'admin/chats' : second === 'user' ? 'admin/users' : 'admin') : '';
   useEffect(() => {
     if (!tg?.isVersionAtLeast('6.1')) return;
     const back = () => go(backTo, true);
@@ -67,12 +77,32 @@ function App() {
   }, [isTab, backTo]);
   useEffect(() => { window.scrollTo(0, 0); }, [first, second]);
 
-  const ctx = useMemo(() => me && { t, lang, me, reloadMe, toast: toast.show }, [t, lang, me, reloadMe, toast.show]);
+  const season = me?.app.season ?? config?.season ?? 'default';
+  useEffect(() => { document.documentElement.dataset.season = season; }, [season]);
+  const effects = (me?.app.effects ?? config?.effects ?? false) && decor;
+  const banners = config?.banners ?? [];
+  const ctx = useMemo(() => me && { t, lang, me, banners, reloadMe, toast: toast.show }, [t, lang, me, banners, reloadMe, toast.show]);
   if (!ctx) {
-    const fallback = { t, lang, me: {} as Me, reloadMe, toast: toast.show };
+    const fallback = { t, lang, me: {} as Me, banners, reloadMe, toast: toast.show };
     return <AppContext.Provider value={fallback}><main className="screen no-tabs">
       {error ? <ErrorState error={error} retry={reloadMe} /> : <><Skeleton height={44} /><Skeleton height={96} /><Skeleton height={140} /></>}
     </main></AppContext.Provider>;
+  }
+
+  // Обслуживание и блокировка: покупатель видит понятный экран, поддержка остаётся доступной.
+  const closed = !me!.isAdmin && (me!.app.maintenance || me!.user.blocked) && first !== 'support';
+  if (closed) {
+    const blocked = me!.user.blocked;
+    return <AppContext.Provider value={ctx}><div className="app">
+      <main className="screen no-tabs"><div className="full-center">
+        <span className={'hero-tile ' + (blocked ? 'steam' : 'star')}><Icon name={blocked ? 'shield' : 'settings'} /></span>
+        <h1 className="t-title">{blocked ? t.blockedTitle : t.maintenanceTitle}</h1>
+        <p className="t-sub" style={{ margin: 0 }}>{blocked ? t.blockedText : me!.app.maintenanceText || t.maintenanceText}</p>
+        <Button variant="secondary" href="#/support" icon={<Icon name="support" />}>{t.supportTitle}</Button>
+      </div></main>
+      {effects && <SeasonEffects season={season} />}
+      {toast.node}
+    </div></AppContext.Provider>;
   }
 
   let screen;
@@ -81,14 +111,16 @@ function App() {
     case 'orders': screen = <Orders />; break;
     case 'order': screen = <OrderDetail key={second} id={Number(second) || 0} />; break;
     case 'wallet': screen = second === 'topup' ? <TopUp /> : <Wallet />; break;
-    case 'profile': screen = <Profile theme={theme.mode} setTheme={theme.set} setLang={setLang} />; break;
-    case 'admin': screen = <Admin tab={(['receipts', 'orders', 'prices', 'methods'].includes(second ?? '') ? second : 'receipts') as 'receipts'} />; break;
-    default: screen = <Home />;
+    case 'profile': screen = <Profile theme={theme.mode} setTheme={theme.set} setLang={setLang} decor={decor} setDecor={setDecor} />; break;
+    case 'support': screen = <Support />; break;
+    case 'admin': screen = <Admin key={route.parts.join('/')} section={second ?? ''} id={route.parts[2] ?? ''} />; break;
+    default: screen = <Home decor={decor} />;
   }
   return <AppContext.Provider value={ctx}>
     <div className="app">
       {screen}
       {isTab && <TabBar active={first} />}
+      {effects && <SeasonEffects season={season} />}
       {toast.node}
     </div>
   </AppContext.Provider>;

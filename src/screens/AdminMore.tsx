@@ -1,0 +1,286 @@
+import { useEffect, useRef, useState } from 'react';
+import { api, newKey } from '../lib/api';
+import { date, parseMoney, tjs } from '../lib/format';
+import { go, useQuery } from '../lib/hooks';
+import { Badge, Button, Card, Empty, ErrorState, Field, Group, Icon, Row, Segmented, Sheet, Skeleton, Status, Switch, Tile, errorText, useApp, type AppConfig, type Season } from '../ui';
+import { kindTile, type Order } from './Orders';
+
+const who = (x: { first_name?: string; username?: string; user_id?: string; id?: string | number }) =>
+  `${x.first_name || 'ID ' + (x.user_id ?? x.id)}${x.username ? ' @' + x.username : ''}`;
+
+/* ---------- чаты поддержки ---------- */
+type TicketRow = { id: number; status: string; unread_admin: number; updated_at: string; user_id: string; first_name: string; username: string; last_text: string };
+type Message = { id: number; author: 'user' | 'admin' | 'bot' | 'system'; text: string; created_at: string };
+type AdminTicket = { id: number; status: 'open' | 'closed'; user_id: string; first_name: string; username: string; lang: string; balance: number; messages: Message[] };
+
+export function Chats() {
+  const { lang } = useApp();
+  const data = useQuery<TicketRow[]>('/admin/support', { poll: 10000 });
+  if (data.error && !data.data) return <ErrorState error={data.error} retry={data.reload} />;
+  if (!data.data) return <Skeleton height={300} />;
+  if (!data.data.length) return <Empty icon="chat" title="Вопросов пока нет" />;
+  return <Group>{data.data.map((c) =>
+    <Row key={c.id} href={'#/admin/chat/' + c.id} icon={<Tile icon="chat" tone={c.status === 'open' ? 'indigo' : 'gray'} />}
+      title={<>{who(c)} {c.status === 'closed' && <span className="t-foot">· закрыт</span>}</>}
+      sub={<>{(c.last_text ?? '').slice(0, 70)}<br />{date(c.updated_at, lang)}</>} trailing={<Badge n={c.unread_admin} />} />)}
+  </Group>;
+}
+
+const templates = [
+  'Салом! Проверяем, ответим в течение 5–10 минут.',
+  'Деньги зачислены, проверьте баланс 🙌',
+  'Заказ выполнен. Проверьте, пожалуйста, и напишите, если что-то не так.',
+  'Пришлите, пожалуйста, скриншот перевода с датой и суммой.',
+];
+
+export function Chat({ id }: { id: number }) {
+  const { lang, toast, t } = useApp();
+  const data = useQuery<AdminTicket>('/admin/support/' + id, { poll: 6000 });
+  const [text, setText] = useState('');
+  const end = useRef<HTMLDivElement>(null);
+  useEffect(() => { end.current?.scrollIntoView({ block: 'end' }); }, [data.data?.messages.length]);
+  if (data.error && !data.data) return <ErrorState error={data.error} retry={data.reload} />;
+  if (!data.data) return <Skeleton height={300} />;
+  const c = data.data;
+  async function send(value = text) {
+    if (!value.trim()) return;
+    try { data.set(await api<AdminTicket>(`/admin/support/${id}/reply`, { body: { text: value } })); setText(''); } catch (error) { toast(errorText(t, error), 'error'); }
+  }
+  async function close() {
+    try { data.set(await api<AdminTicket>(`/admin/support/${id}/close`, { body: {} })); } catch (error) { toast(errorText(t, error), 'error'); }
+  }
+  return <>
+    <Group>
+      <Row href={'#/admin/user/' + c.user_id} icon={<Tile icon="user" tone="blue" />} title={who(c)} sub={`Баланс ${tjs(c.balance)} · язык ${c.lang}`} />
+    </Group>
+    <div className="chat">
+      {c.messages.map((m) => m.author === 'system'
+        ? <div key={m.id} className="chat-system t-foot">{m.text}</div>
+        : <div key={m.id} className={'bubble ' + (m.author === 'admin' ? 'out' : 'in')}>
+            <small>{m.author === 'admin' ? 'Вы' : 'Покупатель'} · {date(m.created_at, lang)}</small>{m.text}</div>)}
+      <div ref={end} />
+    </div>
+    {c.status === 'open' ? <>
+      <div className="quick">{templates.map((tpl) => <button key={tpl} type="button" className="chip" onClick={() => setText(tpl)}>{tpl.slice(0, 28)}…</button>)}</div>
+      <div className="composer">
+        <textarea rows={2} value={text} placeholder="Ответ покупателю…" onChange={(e) => setText(e.target.value)} />
+        <button type="button" className="send-btn" aria-label="Отправить" disabled={!text.trim()} onClick={() => void send()}><Icon name="send" /></button>
+      </div>
+      <Button variant="danger" onClick={close}>Завершить чат</Button>
+    </> : <Empty icon="check" title="Чат завершён" />}
+  </>;
+}
+
+/* ---------- пользователи ---------- */
+type UserRow = { id: string; username: string; first_name: string; last_name: string; photo_url: string; blocked: boolean; created_at: string; seen_at: string; balance: number; orders: number };
+type Profile = {
+  user: UserRow & { lang: string; language_code: string; is_premium: boolean; block_reason: string; admin_note: string };
+  balance: number; totals: { topped: number; spent: number };
+  topups: { id: string; amount: number; fee: number; pay_amount: number; method_name: string; status: string; reason: string; created_at: string }[];
+  orders: (Order & { cost: number; profit: number })[];
+  ledger: { id: number; amount: number; kind: string; note: string; created_at: string }[];
+  tickets: { id: number; status: string; updated_at: string }[];
+};
+
+export function Users() {
+  const { lang } = useApp();
+  const [q, setQ] = useState('');
+  const [query, setQuery] = useState('');
+  useEffect(() => { const timer = setTimeout(() => setQuery(q), 300); return () => clearTimeout(timer); }, [q]);
+  const data = useQuery<UserRow[]>('/admin/users?q=' + encodeURIComponent(query));
+  return <>
+    <Field value={q} onChange={setQ} placeholder="ID, @username или имя" prefix={<Icon name="user" />} />
+    {data.error && !data.data ? <ErrorState error={data.error} retry={data.reload} /> : !data.data ? <Skeleton height={300} /> :
+      data.data.length ? <Group>{data.data.map((u) => <Row key={u.id} href={'#/admin/user/' + u.id}
+        icon={<span className="tile" style={{ background: '#8E8E93' }}>{u.photo_url ? <img src={u.photo_url} alt="" referrerPolicy="no-referrer" style={{ objectFit: 'cover' }} /> : <Icon name="user" />}</span>}
+        title={<>{who(u)}{u.blocked && <span className="danger-text"> · заблокирован</span>}</>}
+        sub={`ID ${u.id} · был ${date(u.seen_at, lang)} · заказов ${u.orders}`} value={tjs(u.balance)} />)}</Group>
+        : <Empty icon="users" title="Никого не нашли" />}
+  </>;
+}
+
+export function UserProfile({ id }: { id: string }) {
+  const { lang, toast, t } = useApp();
+  const data = useQuery<Profile>('/admin/users/' + id);
+  const [adjust, setAdjust] = useState(false);
+  const [blocking, setBlocking] = useState(false);
+  const [reason, setReason] = useState('');
+  const [tab, setTab] = useState<'topups' | 'orders' | 'ledger'>('orders');
+  if (data.error && !data.data) return <ErrorState error={data.error} retry={data.reload} />;
+  if (!data.data) return <Skeleton height={400} />;
+  const p = data.data, u = p.user;
+  async function block(blocked: boolean) {
+    try { data.set(await api<Profile>(`/admin/users/${id}/block`, { body: { blocked, reason } })); setBlocking(false); toast(blocked ? 'Заблокирован' : 'Разблокирован'); } catch (error) { toast(errorText(t, error), 'error'); }
+  }
+  return <>
+    <div className="profile-head">
+      <div className="avatar">{u.photo_url ? <img src={u.photo_url} alt="" referrerPolicy="no-referrer" /> : (u.first_name || '?')[0]}</div>
+      <h2 className="t-title">{[u.first_name, u.last_name].filter(Boolean).join(' ') || 'Без имени'}</h2>
+      {u.username && <a className="t-sub" href={'https://t.me/' + u.username}>@{u.username}</a>}
+      {u.blocked && <Status label="Заблокирован" tone="danger" />}
+    </div>
+    <div className="stats">
+      <div className="stat"><span className="t-foot">Баланс</span><b>{tjs(p.balance)}</b></div>
+      <div className="stat"><span className="t-foot">Пополнил всего</span><b>{tjs(p.totals.topped)}</b></div>
+      <div className="stat"><span className="t-foot">Потратил</span><b>{tjs(p.totals.spent)}</b></div>
+      <div className="stat"><span className="t-foot">Заказов</span><b>{p.orders.length}</b></div>
+    </div>
+    <Group header="Аккаунт" footer="E-mail Telegram не передаёт. Здесь всё, что приходит от Telegram при входе.">
+      <Row title="Telegram ID" value={u.id} />
+      <Row title="Регистрация" value={date(u.created_at, lang)} />
+      <Row title="Последний вход" value={date(u.seen_at, lang)} />
+      <Row title="Язык" value={`${u.lang} (${u.language_code || '—'})`} />
+      <Row title="Telegram Premium" value={u.is_premium ? 'да' : 'нет'} />
+      {u.blocked && <Row title="Причина блокировки" value={u.block_reason || '—'} />}
+    </Group>
+    <Group>
+      <Row onClick={() => setAdjust(true)} icon={<Tile icon="wallet" tone="green" />} title="Начислить / списать" />
+      <Row onClick={() => u.blocked ? void block(false) : setBlocking(true)} icon={<Tile icon="shield" tone="red" />} title={u.blocked ? 'Разблокировать' : 'Заблокировать'} tone={u.blocked ? undefined : 'danger'} />
+      {p.tickets[0] && <Row href={'#/admin/chat/' + p.tickets[0].id} icon={<Tile icon="chat" tone="indigo" />} title="Чат поддержки" sub={p.tickets[0].status === 'open' ? 'открыт' : 'закрыт'} />}
+    </Group>
+    <NoteCard id={id} note={u.admin_note} />
+    <Segmented<'orders' | 'topups' | 'ledger'> value={tab} onChange={setTab} options={[{ value: 'orders', label: `Заказы ${p.orders.length}` }, { value: 'topups', label: `Пополнения ${p.topups.length}` }, { value: 'ledger', label: 'Движения' }]} />
+    {tab === 'orders' && (p.orders.length ? <Group>{p.orders.map((o) => <Row key={o.id} icon={kindTile(o.kind)} title={<>№{o.id} · {o.title}</>}
+      sub={`${o.kind === 'steam' ? o.recipient : '@' + o.recipient} · ${date(o.created_at, lang)} · прибыль ${tjs(o.profit)}`} trailing={<span style={{ textAlign: 'right' }}><b className="num">{tjs(o.price)}</b><br /><Status status={o.status} /></span>} />)}</Group> : <Empty icon="bag" title="Заказов нет" />)}
+    {tab === 'topups' && (p.topups.length ? <Group>{p.topups.map((x) => <Row key={x.id} icon={<Tile icon="receipt" tone="orange" />} title={`${tjs(x.amount)} · ${x.method_name}`}
+      sub={`${date(x.created_at, lang)}${x.fee ? ` · перевёл ${tjs(x.pay_amount)}` : ''}${x.reason ? ' · ' + x.reason : ''}`} trailing={<Status status={x.status} />} />)}</Group> : <Empty icon="receipt" title="Пополнений нет" />)}
+    {tab === 'ledger' && (p.ledger.length ? <Group>{p.ledger.map((l) => <Row key={l.id} title={{ topup: 'Пополнение', order: 'Покупка', refund: 'Возврат', adjust: 'Корректировка' }[l.kind] ?? l.kind}
+      sub={`${date(l.created_at, lang)}${l.note ? ' · ' + l.note : ''}`} value={<span style={{ color: l.amount > 0 ? 'var(--success)' : 'var(--text)' }}>{l.amount > 0 ? '+' : '−'}{tjs(Math.abs(l.amount))}</span>} />)}</Group> : <Empty icon="wallet" title="Движений нет" />)}
+    {blocking && <Sheet title="Заблокировать?" onClose={() => setBlocking(false)}>
+      <Card><Field label="Причина (видите только вы)" value={reason} onChange={setReason} /></Card>
+      <span className="t-foot">Покупатель не сможет пополнять и покупать, но сможет написать в поддержку.</span>
+      <Button variant="danger-fill" onClick={() => block(true)}>Заблокировать</Button>
+    </Sheet>}
+    {adjust && <AdjustSheet id={id} onClose={() => setAdjust(false)} done={(v) => { data.set(v); setAdjust(false); }} />}
+  </>;
+}
+
+function NoteCard({ id, note }: { id: string; note: string }) {
+  const { toast } = useApp();
+  const [value, setValue] = useState(note);
+  return <Card tight>
+    <span className="t-caps">Заметка о покупателе (видите только вы)</span>
+    <textarea className="mini-input" style={{ height: 72, padding: 10, resize: 'vertical' }} value={value} onChange={(e) => setValue(e.target.value)} />
+    {value !== note && <Button small variant="secondary" onClick={async () => { await api(`/admin/users/${id}/note`, { body: { note: value } }); toast('Сохранено'); }}>Сохранить заметку</Button>}
+  </Card>;
+}
+
+function AdjustSheet({ id, onClose, done }: { id: string; onClose(): void; done(p: Profile): void }) {
+  const { toast, t } = useApp();
+  const [sign, setSign] = useState<'+' | '-'>('+');
+  const [amount, setAmount] = useState('');
+  const [note, setNote] = useState('');
+  const [key] = useState(newKey);
+  const value = parseMoney(amount);
+  return <Sheet title="Корректировка баланса" onClose={onClose}>
+    <Segmented<'+' | '-'> value={sign} onChange={setSign} options={[{ value: '+', label: 'Начислить' }, { value: '-', label: 'Списать' }]} />
+    <Card>
+      <Field label="Сумма, TJS" inputMode="decimal" value={amount} onChange={(v) => setAmount(v.replace(/[^\d.,]/g, ''))} />
+      <Field label="Причина (увидит покупатель)" value={note} onChange={setNote} placeholder="Бонус, компенсация, вывод на карту…" />
+    </Card>
+    <Button disabled={!value || !note.trim()} variant={sign === '+' ? 'primary' : 'danger-fill'} onClick={async () => {
+      try { done(await api<Profile>(`/admin/users/${id}/adjust`, { body: { amount: sign === '+' ? value : -value!, note, requestKey: key } })); toast('Готово'); }
+      catch (error) { toast(errorText(t, error), 'error'); }
+    }}>{sign === '+' ? 'Начислить' : 'Списать'} {value ? tjs(value) : ''}</Button>
+  </Sheet>;
+}
+
+/* ---------- баннеры и реклама ---------- */
+type BannerRow = { id: number; title: string; subtitle: string; image: string; link: string; season: string; is_ad: boolean; advertiser: string; starts_at: string | null; ends_at: string | null; active: boolean; position: number; views: number; clicks: number };
+const seasonNames: Record<string, string> = { all: 'Всегда', default: 'Обычный', winter: 'Зима / Новый год', spring: 'Весна', summer: 'Лето', autumn: 'Осень' };
+const empty: BannerRow = { id: 0, title: '', subtitle: '', image: '/banners/stars.webp', link: '#/stars', season: 'all', is_ad: false, advertiser: '', starts_at: null, ends_at: null, active: true, position: 10, views: 0, clicks: 0 };
+
+export function BannersAdmin() {
+  const data = useQuery<BannerRow[]>('/admin/banners');
+  const [edit, setEdit] = useState<BannerRow | null>(null);
+  if (data.error && !data.data) return <ErrorState error={data.error} retry={data.reload} />;
+  if (!data.data) return <Skeleton height={300} />;
+  return <>
+    <Button icon={<Icon name="plus" />} onClick={() => setEdit(empty)}>Новый баннер</Button>
+    <Group footer="Рекламные баннеры подписываются «Реклама · рекламодатель» и показываются только в выбранный период. Клики считаются автоматически.">
+      {data.data.map((b) => <Row key={b.id} onClick={() => setEdit(b)}
+        icon={<span className="tile" style={{ width: 54, height: 30, borderRadius: 8 }}><img src={b.image} alt="" style={{ objectFit: 'cover' }} /></span>}
+        title={<>{b.title || 'Без заголовка'}{b.is_ad && <span className="t-foot"> · реклама</span>}</>}
+        sub={`${seasonNames[b.season]} · кликов ${b.clicks}${b.ends_at ? ' · до ' + new Date(b.ends_at).toLocaleDateString('ru-RU') : ''}`}
+        trailing={<Status label={b.active ? 'Вкл' : 'Выкл'} tone={b.active ? 'success' : 'neutral'} />} />)}
+    </Group>
+    {edit && <BannerSheet banner={edit} onClose={() => setEdit(null)} saved={(list) => { data.set(list); setEdit(null); }} />}
+  </>;
+}
+
+const dateInput = (iso: string | null) => iso ? new Date(iso).toISOString().slice(0, 10) : '';
+
+function BannerSheet({ banner, onClose, saved }: { banner: BannerRow; onClose(): void; saved(list: BannerRow[]): void }) {
+  const { toast, t } = useApp();
+  const [b, setB] = useState(banner);
+  const set = (patch: Partial<BannerRow>) => setB({ ...b, ...patch });
+  async function upload(file?: File) {
+    if (!file) return;
+    try { const { url } = await api<{ url: string }>('/admin/media', { raw: file }); set({ image: url }); } catch (error) { toast(errorText(t, error), 'error'); }
+  }
+  async function save() {
+    try { saved(await api<BannerRow[]>(b.id ? '/admin/banners/' + b.id : '/admin/banners', { method: b.id ? 'PUT' : 'POST', body: b })); toast(t.saved); }
+    catch (error) { toast(errorText(t, error), 'error'); }
+  }
+  return <Sheet title={b.id ? 'Баннер' : 'Новый баннер'} onClose={onClose}>
+    <div className="banner" style={{ flex: 'none' }}><img src={b.image} alt="" />{b.is_ad && <span className="banner-ad">{t.ad} · {b.advertiser}</span>}
+      <span className="banner-text"><b>{b.title}</b><span>{b.subtitle}</span></span></div>
+    <label className="btn secondary" style={{ position: 'relative' }}><Icon name="upload" />Загрузить картинку 2:1
+      <input type="file" accept="image/*" style={{ position: 'absolute', inset: 0, opacity: 0 }} onChange={(e) => void upload(e.target.files?.[0])} /></label>
+    <Card>
+      <Field label="Заголовок" value={b.title} onChange={(v) => set({ title: v })} />
+      <Field label="Подзаголовок" value={b.subtitle} onChange={(v) => set({ subtitle: v })} />
+      <Field label="Ссылка" value={b.link} onChange={(v) => set({ link: v.trim() })} hint="#/stars, #/premium, #/steam, #/wallet/topup или https://…" />
+      <span className="t-caps">Когда показывать</span>
+      <div className="chips">{Object.entries(seasonNames).map(([k, v]) => <button key={k} type="button" className="chip" aria-pressed={b.season === k} onClick={() => set({ season: k })}>{v}</button>)}</div>
+      <div className="card-row"><span>Показывать</span><Switch label="Активен" checked={b.active} onChange={(v) => set({ active: v })} /></div>
+      <div className="card-row"><span>Это реклама</span><Switch label="Реклама" checked={b.is_ad} onChange={(v) => set({ is_ad: v })} /></div>
+      {b.is_ad && <Field label="Рекламодатель" value={b.advertiser} onChange={(v) => set({ advertiser: v })} />}
+      <div className="btn-row">
+        <label className="field"><span className="t-caps">С даты</span><input className="mini-input" type="date" value={dateInput(b.starts_at)} onChange={(e) => set({ starts_at: e.target.value ? new Date(e.target.value).toISOString() : null })} /></label>
+        <label className="field"><span className="t-caps">По дату</span><input className="mini-input" type="date" value={dateInput(b.ends_at)} onChange={(e) => set({ ends_at: e.target.value ? new Date(e.target.value + 'T23:59:59').toISOString() : null })} /></label>
+      </div>
+      <Field label="Порядок" inputMode="numeric" value={String(b.position)} onChange={(v) => set({ position: Number(v.replace(/\D/g, '')) || 0 })} />
+    </Card>
+    <Button onClick={save}>{t.save}</Button>
+  </Sheet>;
+}
+
+/* ---------- оформление и режимы ---------- */
+const seasonsList: { value: Season; label: string; hint: string }[] = [
+  { value: 'default', label: 'Обычный', hint: 'Чистый стиль без украшений' },
+  { value: 'winter', label: 'Новогодний', hint: 'Снег, гирлянда, снежная шапка на балансе' },
+  { value: 'spring', label: 'Весна', hint: 'Лепестки сакуры' },
+  { value: 'summer', label: 'Лето', hint: 'Мягкие золотые искры' },
+  { value: 'autumn', label: 'Осень', hint: 'Падающие листья' },
+];
+
+export function AppSettingsForm() {
+  const { toast, t, reloadMe } = useApp();
+  const data = useQuery<AppConfig & { supportGreeting: string }>('/admin/app');
+  const [s, setS] = useState<(AppConfig & { supportGreeting: string }) | null>(null);
+  useEffect(() => { if (data.data && !s) setS(data.data); }, [data.data, s]);
+  if (data.error && !data.data) return <ErrorState error={data.error} retry={data.reload} />;
+  if (!s) return <Skeleton height={300} />;
+  async function save(next = s!) {
+    try { setS(await api('/admin/app', { method: 'PUT', body: next })); toast(t.saved); reloadMe(); } catch (error) { toast(errorText(t, error), 'error'); }
+  }
+  return <>
+    <Group header="Стиль для всех покупателей">
+      {seasonsList.map((x) => <Row key={x.value} title={x.label} sub={x.hint} selected={s.season === x.value} onClick={() => void save({ ...s, season: x.value })} />)}
+    </Group>
+    <Group footer="Если выключить — останутся только баннеры и цвета сезона, без падающих частиц. Покупатель также может выключить анимации у себя в профиле.">
+      <Row title="Анимации (снег, листья…)" trailing={<Switch label="Анимации" checked={s.effects} onChange={(v) => void save({ ...s, effects: v })} />} />
+    </Group>
+    <Group header="Режим обслуживания" footer="Покупатели увидят экран «Технические работы»: покупки и пополнения закрыты, поддержка работает. Вы как админ пользуетесь магазином как обычно.">
+      <Row icon={<Tile icon="settings" tone={s.maintenance ? 'red' : 'gray'} />} title="Обслуживание" sub={s.maintenance ? 'Включено' : 'Выключено'}
+        trailing={<Switch label="Обслуживание" checked={s.maintenance} onChange={(v) => void save({ ...s, maintenance: v })} />} />
+    </Group>
+    <Card>
+      <Field label="Текст на экране обслуживания" value={s.maintenanceText} onChange={(v) => setS({ ...s, maintenanceText: v })} placeholder={t.maintenanceText} />
+      <Field label="Приветствие помощника поддержки" value={s.supportGreeting} onChange={(v) => setS({ ...s, supportGreeting: v })} placeholder={t.supportHello} />
+      <Button variant="secondary" onClick={() => save()}>{t.save}</Button>
+    </Card>
+    <Button variant="plain" onClick={() => go('admin/banners')}>Баннеры и реклама →</Button>
+  </>;
+}

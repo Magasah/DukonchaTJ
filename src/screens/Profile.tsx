@@ -1,11 +1,11 @@
 import type { Lang } from '../i18n';
 import { tjs } from '../lib/format';
 import { openLink } from '../lib/telegram';
-import { Group, Row, Screen, Segmented, Tile, useApp } from '../ui';
+import { Badge, Group, Row, Screen, Segmented, Switch, Tile, useApp } from '../ui';
 
 export type ThemeMode = 'system' | 'light' | 'dark';
 
-export function Profile({ theme, setTheme, setLang }: { theme: ThemeMode; setTheme(v: ThemeMode): void; setLang(v: Lang): void }) {
+export function Profile({ theme, setTheme, setLang, decor, setDecor }: { theme: ThemeMode; setTheme(v: ThemeMode): void; setLang(v: Lang): void; decor: boolean; setDecor(v: boolean): void }) {
   const { t, lang, me } = useApp();
   const u = me.user;
   const name = [u.first_name, u.last_name].filter(Boolean).join(' ') || 'Telegram';
@@ -27,9 +27,13 @@ export function Profile({ theme, setTheme, setLang }: { theme: ThemeMode; setThe
       <div style={{ padding: 8 }}><Segmented value={theme} onChange={setTheme} options={[
         { value: 'system', label: t.themeSystem }, { value: 'light', label: t.themeLight }, { value: 'dark', label: t.themeDark }]} /></div>
     </Group>
-    {me.support && <Group>
-      <Row onClick={() => openLink('https://t.me/' + me.support)} icon={<Tile icon="support" tone="indigo" />} title={t.support} value={'@' + me.support} />
+    {me.app.season !== 'default' && <Group>
+      <Row icon={<Tile icon="sparkles" tone="indigo" />} title={t.effects} trailing={<Switch label={t.effects} checked={decor} onChange={setDecor} />} />
     </Group>}
+    <Group>
+      <Row href="#/support" icon={<Tile icon="support" tone="indigo" />} title={t.supportTitle} trailing={<Badge n={me.supportUnread} />} />
+      {me.support && <Row onClick={() => openLink('https://t.me/' + me.support)} icon={<Tile icon="chat" tone="blue" />} title="Telegram" value={'@' + me.support} />}
+    </Group>
     {me.isAdmin && <Group>
       <Row href="#/admin" icon={<Tile icon="shield" tone="red" />} title={t.admin} />
     </Group>}

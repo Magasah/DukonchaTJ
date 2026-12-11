@@ -8,14 +8,14 @@ import {
   Button, Card, Chips, CopyButton, Empty, ErrorState, Field, Group, Icon, Notice, Row, Screen, Skeleton, Tile, errorText, useApp,
 } from '../ui';
 
-type Method = { id: string; name: string; logo: string; note: string };
+type Method = { id: string; name: string; logo: string; note: string; status: 'active' | 'paused'; fee_bps: number; min_amount: number; paused_text: string };
 type Topup = {
-  id: string; amount: number; method_id: string; method_name: string; details: string; recipient: string;
+  id: string; amount: number; fee: number; pay_amount: number; method_id: string; method_name: string; details: string; recipient: string;
   status: 'draft' | 'pending' | 'approved' | 'rejected'; reason: string; created_at: string; has_receipt: boolean; app_link?: string; logo: string;
 };
 type WalletData = {
   balance: number; methods: Method[]; open: Topup | null; topups: Topup[];
-  history: { id: number; amount: number; kind: 'topup' | 'order' | 'refund' | 'adjust'; created_at: string; title: string | null; method_name: string | null }[];
+  history: { id: number; amount: number; kind: 'topup' | 'order' | 'refund' | 'adjust'; note: string; created_at: string; title: string | null; method_name: string | null }[];
 };
 
 /* ---------- главный экран кошелька ---------- */
@@ -40,7 +40,7 @@ export function Wallet() {
       ? <Group header={t.history}>{w.history.map((h) =>
           <Row key={h.id}
             icon={<Tile icon={h.kind === 'topup' ? 'plus' : h.kind === 'refund' ? 'refresh' : 'bag'} tone={h.amount > 0 ? 'green' : 'gray'} />}
-            title={h.kind === 'order' || h.kind === 'refund' ? h.title ?? t[`h_${h.kind}`] : t[`h_${h.kind}`]}
+            title={h.kind === 'order' || h.kind === 'refund' ? h.title ?? t[`h_${h.kind}`] : h.kind === 'adjust' ? h.note || t.h_adjust : t[`h_${h.kind}`]}
             sub={`${h.kind === 'topup' ? (h.method_name ?? '') + ' · ' : h.kind === 'refund' ? t.h_refund + ' · ' : ''}${date(h.created_at, lang)}`}
             value={<span style={{ color: h.amount > 0 ? 'var(--success)' : 'var(--text)' }}>{h.amount > 0 ? '+' : '−'}{tjs(Math.abs(h.amount))}</span>} />)}
         </Group>
@@ -85,12 +85,16 @@ export function TopUp() {
 function NewTopup({ methods, preset, done }: { methods: Method[]; preset: string; done(): void }) {
   const { t, toast } = useApp();
   const [text, setText] = useStored('topup-amount', preset);
-  const [methodId, setMethodId] = useStored('topup-method', methods[0]?.id ?? '');
+  const firstActive = methods.find((m) => m.status === 'active');
+  const [methodId, setMethodId] = useStored('topup-method', firstActive?.id ?? '');
   const [requestKey] = useState(newKey);
   useEffect(() => { if (preset) setText(preset); }, [preset]);  // eslint-disable-line react-hooks/exhaustive-deps
   const amount = parseMoney(text);
-  const valid = amount !== null && amount >= 100;
-  const method = methods.find((m) => m.id === methodId) ?? methods[0];
+  const chosen = methods.find((m) => m.id === methodId && m.status === 'active');
+  const method = chosen ?? firstActive;
+  const min = method?.min_amount ?? 100;
+  const valid = amount !== null && amount >= min;
+  const fee = method && amount ? Math.ceil(amount * method.fee_bps / 10_000) : 0;
 
   async function submit() {
     try {
@@ -100,15 +104,27 @@ function NewTopup({ methods, preset, done }: { methods: Method[]; preset: string
   }
 
   if (!methods.length) return <Empty icon="bank" title={t.noMethods} />;
+  if (!firstActive) return <><Group>{methods.map((m) => <div key={m.id} className="row has-icon paused"><Tile img={m.logo} tone="white" />
+    <span className="row-main"><span className="row-title">{m.name}</span><span className="row-sub">{m.paused_text || t.methodPaused}</span></span></div>)}</Group>
+    <Notice icon="alert" tone="warning">{t.methodPaused}</Notice></>;
   return <>
     <Card>
       <Field label={t.amountTjs} inputMode="decimal" value={text} onChange={(v) => setText(v.replace(/[^\d.,]/g, '').slice(0, 10))}
-        prefix={<b style={{ color: 'var(--text-2)', fontSize: 15 }}>TJS</b>} placeholder="0" error={text !== '' && !valid && t.amountError} />
-      <Chips value={amount} options={[2000, 5000, 10000, 20000, 50000]} onChange={(v) => setText(moneyInput(v))} format={(v) => String(v / 100)} />
+        prefix={<b style={{ color: 'var(--text-2)', fontSize: 15 }}>TJS</b>} placeholder="0"
+        error={text !== '' && !valid && fill(t.minAmount, { amount: tjs(min) })} hint={fill(t.minAmount, { amount: tjs(min) })} />
+      <Chips value={amount} options={[2000, 5000, 10000, 20000, 50000].filter((v) => v >= min)} onChange={(v) => setText(moneyInput(v))} format={(v) => String(v / 100)} />
+      {valid && method && <div className="summary">
+        <div className="line"><span className="muted">{t.willCredit}</span><span>{tjs(amount!)}</span></div>
+        {fee > 0 && <div className="line"><span className="muted">{fill(t.bankFee, { fee: `${method.fee_bps / 100}%` })}</span><span>{tjs(fee)}</span></div>}
+        <div className="line total"><span>{t.toTransfer}</span><span>{tjs(amount! + fee)}</span></div>
+      </div>}
     </Card>
     <Group header={t.method}>
-      {methods.map((m) => <Row key={m.id} onClick={() => setMethodId(m.id)} selected={m.id === method?.id}
-        icon={<Tile img={m.logo} tone="white" />} title={m.name} sub={m.note || undefined} />)}
+      {methods.map((m) => m.status === 'paused'
+        ? <div key={m.id} className="row has-icon paused"><Tile img={m.logo} tone="white" />
+            <span className="row-main"><span className="row-title">{m.name}</span><span className="row-sub">{m.paused_text || t.methodPaused}</span></span></div>
+        : <Row key={m.id} onClick={() => setMethodId(m.id)} selected={m.id === method?.id} icon={<Tile img={m.logo} tone="white" />} title={m.name}
+            sub={[m.fee_bps ? fill(t.bankFee, { fee: `${m.fee_bps / 100}%` }) : '', m.min_amount > 100 ? fill(t.minAmount, { amount: tjs(m.min_amount) }) : '', m.note].filter(Boolean).join(' · ') || undefined} />)}
     </Group>
     <Button disabled={!valid || !method} onClick={submit}>{t.next}</Button>
   </>;
@@ -121,7 +137,7 @@ function Transfer({ topup, done }: { topup: Topup; done(): void }) {
   const [preview, setPreview] = useState('');
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => () => { if (preview) URL.revokeObjectURL(preview); }, [preview]);
-  const amountText = moneyInput(topup.amount);
+  const amountText = moneyInput(topup.pay_amount);
 
   async function choose(picked: File | undefined) {
     if (!picked) return;
@@ -145,17 +161,18 @@ function Transfer({ topup, done }: { topup: Topup; done(): void }) {
     <Card>
       <div className="card-row" style={{ justifyContent: 'flex-start' }}>
         {topup.logo ? <Tile img={topup.logo} tone="white" size="lg" /> : <Tile icon="bank" tone="blue" size="lg" />}
-        <div><div className="t-foot">{topup.method_name}</div><div className="t-title num">{fill(t.transfer, { amount: tjs(topup.amount) })}</div></div>
+        <div><div className="t-foot">{topup.method_name}</div><div className="t-title num">{fill(t.transfer, { amount: tjs(topup.pay_amount) })}</div>
+          {topup.fee > 0 && <div className="t-foot">{t.willCredit}: {tjs(topup.amount)} · {fill(t.feeNote, { fee: tjs(topup.fee) })}</div>}</div>
       </div>
       <div className="pay-box">
         <div className="pay-line"><div className="grow"><div className="t-foot">{t.details}</div><div className="value">{topup.details}</div></div><CopyButton text={topup.details.replace(/\s/g, '')} /></div>
-        <div className="pay-line"><div className="grow"><div className="t-foot">{t.amount}</div><div className="value">{tjs(topup.amount)}</div></div><CopyButton text={amountText} /></div>
+        <div className="pay-line"><div className="grow"><div className="t-foot">{t.toTransfer}</div><div className="value">{tjs(topup.pay_amount)}</div></div><CopyButton text={amountText} /></div>
         {topup.recipient && <div className="pay-line"><div className="grow"><div className="t-foot">{t.recipientName}</div><div className="value" style={{ fontSize: 17 }}>{topup.recipient}</div></div></div>}
       </div>
       {topup.app_link && <Button variant="secondary" onClick={() => openLink(topup.app_link!)}
         icon={topup.logo ? <img src={topup.logo} alt="" /> : <Icon name="external" />}>{fill(t.openBank, { bank: topup.method_name })}</Button>}
       <ol className="steps t-sub" style={{ margin: 0, padding: 0, listStyle: 'none', color: 'var(--text)' }}>
-        <li className="step">{t.step1}</li><li className="step">{fill(t.step2, { amount: tjs(topup.amount) })}</li><li className="step">{t.step3}</li>
+        <li className="step">{t.step1}</li><li className="step">{fill(t.step2, { amount: tjs(topup.pay_amount) })}</li><li className="step">{t.step3}</li>
       </ol>
     </Card>
 

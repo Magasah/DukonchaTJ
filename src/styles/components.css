@@ -284,3 +284,72 @@ button.row:active, a.row:active { background: var(--fill); }
 
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 @media (max-width: 360px) { .products { grid-template-columns: 1fr 1fr; } .options { grid-template-columns: repeat(2, 1fr); } }
+
+/* ---------- Значок-счётчик ---------- */
+.badge { min-width: 20px; height: 20px; padding: 0 6px; border-radius: var(--r-pill); background: var(--danger); color: #fff; font: 700 12px/20px var(--font); text-align: center; font-variant-numeric: tabular-nums; flex: none; }
+
+/* ---------- Баннеры (DESIGN.md §2) ---------- */
+.banners { display: flex; flex-direction: column; gap: var(--s2); }
+.banner-track { display: flex; gap: var(--s3); overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; margin: 0 calc(-1 * var(--s4)); padding: 0 var(--s4); scroll-padding: 0 var(--s4); }
+.banner-track::-webkit-scrollbar { display: none; }
+.banner {
+  position: relative; flex: 0 0 100%; aspect-ratio: 2 / 1; border-radius: 22px; overflow: hidden; scroll-snap-align: start;
+  background: var(--fill); color: #fff; text-align: left; display: block;
+}
+.banner img { width: 100%; height: 100%; object-fit: cover; }
+.banner::after { content: ''; position: absolute; inset: 0; background: linear-gradient(200deg, transparent 35%, rgba(0,0,0,.62)); }
+.banner-text { position: absolute; z-index: 1; left: var(--s4); right: var(--s4); bottom: var(--s4); display: flex; flex-direction: column; gap: 2px; text-shadow: 0 1px 8px rgba(0,0,0,.35); }
+.banner-text b { font: 700 20px/24px var(--font); letter-spacing: -.01em; }
+.banner-text span { font: 500 14px/18px var(--font); opacity: .9; }
+.banner-ad { position: absolute; z-index: 1; top: 10px; right: 10px; height: 22px; padding: 0 8px; border-radius: var(--r-pill); background: rgba(0,0,0,.45); backdrop-filter: blur(8px); color: #fff; font: 600 11px/22px var(--font); }
+.dots { display: flex; justify-content: center; gap: 6px; }
+.dots i { width: 6px; height: 6px; border-radius: 3px; background: var(--text-3); transition: width 200ms var(--ease), background 200ms; }
+.dots i.on { width: 18px; background: var(--accent); }
+
+/* ---------- Чат поддержки ---------- */
+.chat { display: flex; flex-direction: column; gap: var(--s2); }
+.bubble { max-width: 84%; padding: 10px 14px; border-radius: 20px; font: 400 16px/21px var(--font); white-space: pre-wrap; overflow-wrap: anywhere; }
+.bubble small { display: block; font: 600 12px/16px var(--font); color: var(--text-2); margin-bottom: 2px; }
+.bubble.in { align-self: flex-start; background: var(--card); border-bottom-left-radius: 6px; }
+.bubble.out { align-self: flex-end; background: var(--accent); color: var(--on-accent); border-bottom-right-radius: 6px; }
+.bubble.admin { align-self: flex-start; background: var(--card); border-bottom-left-radius: 6px; box-shadow: inset 3px 0 0 var(--success); }
+.bubble.admin small { color: var(--success); }
+.chat-system { align-self: center; text-align: center; padding: 2px 12px; }
+.composer {
+  position: sticky; bottom: 0; display: flex; gap: var(--s2); align-items: flex-end;
+  padding: var(--s2) 0 calc(var(--safe-bottom) + var(--s2)); background: linear-gradient(transparent, var(--bg) 30%);
+}
+.composer textarea {
+  flex: 1; min-height: var(--h-field); max-height: 140px; resize: none; border: 1.5px solid transparent; outline: 0; border-radius: 26px;
+  background: var(--card); padding: 14px 18px; font: 400 17px/22px var(--font);
+}
+.composer textarea:focus { border-color: var(--accent); }
+.send-btn { width: var(--h-field); height: var(--h-field); border-radius: 50%; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; flex: none; }
+.send-btn:disabled { opacity: .4; }
+.send-btn svg { width: 22px; height: 22px; }
+.quick { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.quick .chip { height: 36px; font-size: 14px; background: var(--card); color: var(--accent); }
+
+/* ---------- Статусы способа оплаты ---------- */
+.row.paused { opacity: .55; }
+.row.paused .row-sub { color: var(--danger); }
+
+/* ---------- Большой центр-экран (обслуживание, блокировка) ---------- */
+.full-center { min-height: 80dvh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--s4); text-align: center; padding: var(--s6); }
+.full-center .hero-tile { width: 72px; height: 72px; border-radius: 22px; }
+.full-center .hero-tile svg { width: 38px; height: 38px; }
+
+/* ---------- Сезонное оформление (DESIGN.md §4) ---------- */
+.season-canvas { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 45; }
+:root { --garland-wire: rgba(60, 60, 67, .35); }
+:root[data-theme='dark'] { --garland-wire: rgba(235, 235, 245, .3); }
+.garland { position: relative; height: 34px; margin: calc(-1 * var(--s4)) calc(-1 * var(--s4)) calc(-1 * var(--s3)); pointer-events: none; }
+.garland svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.garland i { position: absolute; top: 11px; width: 8px; height: 12px; margin-left: -4px; border-radius: 50% 50% 45% 45%; box-shadow: 0 0 10px 2px currentColor; animation: bulb 2.4s ease-in-out infinite; }
+.garland i::before { content: ''; position: absolute; top: -3px; left: 2px; width: 4px; height: 4px; border-radius: 1px; background: var(--garland-wire); }
+@keyframes bulb { 0%, 100% { opacity: 1; } 50% { opacity: .35; box-shadow: 0 0 3px 0 currentColor; } }
+.balance-card { position: relative; }
+.balance-card.capped { padding-top: 30px; }
+.snowcap { position: absolute; top: -14px; left: 8px; width: 104px; pointer-events: none; filter: drop-shadow(0 2px 3px rgba(0,0,0,.12)); }
+.ornament { position: absolute; top: -6px; right: 18px; width: 34px; pointer-events: none; transform-origin: 50% 0; animation: swing 4s ease-in-out infinite; }
+@keyframes swing { 0%, 100% { transform: rotate(-5deg); } 50% { transform: rotate(5deg); } }
