@@ -27,7 +27,8 @@ export function errorText(t: Dict, error: unknown): string {
   if (code === 'min_amount' && error instanceof ApiError) return t.minAmount.replace('{amount}', `${(error.data.min as number) / 100} TJS`);
   return ({ network: t.errNetwork, auth: t.errAuth, image: t.errImage, too_large: t.errImage, topup_pending: t.errPending, rate: t.errRate,
     method_paused: t.methodPaused, maintenance: t.maintenanceTitle, blocked: t.blockedTitle, terms: t.termsTitle,
-    heic: t.errHeic, pdf: t.errPdf, receipt_duplicate: t.errDuplicate, otp: t.errOtp, otp_rate: t.errOtpRate, conflict: t.errDuplicate } as Record<string, string>)[code] ?? t.errServer;
+    heic: t.errHeic, pdf: t.errPdf, receipt_duplicate: t.errDuplicate, otp: t.errOtp, otp_rate: t.errOtpRate, conflict: t.errDuplicate,
+    missing: t.errMissing, forbidden: t.errForbidden, busy: t.errBusy } as Record<string, string>)[code] ?? t.errServer;
 }
 
 /* ---------- экран ---------- */

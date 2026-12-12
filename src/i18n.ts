@@ -42,6 +42,7 @@ const ru = {
   errHeic: 'Фото в формате HEIC не открылось. Сделайте скриншот чека и загрузите его.', errPdf: 'PDF не подходит. Откройте чек в банке, сделайте скриншот и загрузите его.',
   errDuplicate: 'Этот чек уже отправлен к другой заявке. Загрузите чек именно этого перевода.', errOtp: 'Неверный код. Проверьте время на телефоне и введите новый код.',
   errOtpRate: 'Слишком много попыток. Подождите 10 минут.',
+  errMissing: 'Не найдено. Возможно, ссылка чужая или устарела.', errForbidden: 'Нет доступа.', errBusy: 'Сервер сейчас занят. Повторите через пару секунд.',
   errPending: 'У вас уже есть заявка на проверке. Дождитесь решения.', errRate: 'Слишком часто. Подождите минуту.',
   loading: 'Загрузка…', close: 'Закрыть', save: 'Сохранить', saved: 'Сохранено', cancel: 'Отмена',
   // поддержка
@@ -128,6 +129,7 @@ const tj: typeof ru = {
   errHeic: 'Акси HEIC кушода нашуд. Аз расид скриншот гиред ва онро бор кунед.', errPdf: 'PDF мувофиқ нест. Расидро дар бонк кушоед, скриншот гиред ва бор кунед.',
   errDuplicate: 'Ин расид аллакай ба дархости дигар фиристода шудааст. Расиди маҳз ҳамин интиқолро бор кунед.', errOtp: 'Рамз нодуруст. Вақти телефонро санҷед ва рамзи навро ворид кунед.',
   errOtpRate: 'Кӯшишҳо зиёданд. 10 дақиқа интизор шавед.',
+  errMissing: 'Ёфт нашуд. Шояд пайванд аз они каси дигар ё кӯҳна бошад.', errForbidden: 'Дастрасӣ нест.', errBusy: 'Сервер ҳоло банд аст. Пас аз чанд сония такрор кунед.',
   errPending: 'Шумо аллакай дархост дар санҷиш доред. Интизор шавед.', errRate: 'Хеле зуд. Як дақиқа интизор шавед.',
   loading: 'Боргирӣ…', close: 'Пӯшидан', save: 'Нигоҳ доштан', saved: 'Нигоҳ дошта шуд', cancel: 'Бекор',
   supportTitle: 'Дастгирӣ', supportHello: 'Салом! Ман ёрдамчии Дӯконча ҳастам. Саволро интихоб кунед ё нависед — фавран ҷавоб медиҳам.',
@@ -212,6 +214,7 @@ const en: Dict = {
   errHeic: 'The HEIC photo did not open. Take a screenshot of the receipt and upload it.', errPdf: 'PDF is not supported. Open the receipt in your bank, take a screenshot and upload it.',
   errDuplicate: 'This receipt was already sent with another request. Upload the receipt for this transfer.', errOtp: 'Wrong code. Check the time on your phone and enter a new code.',
   errOtpRate: 'Too many attempts. Wait 10 minutes.',
+  errMissing: 'Not found. The link may belong to someone else or be outdated.', errForbidden: 'Access denied.', errBusy: 'The server is busy. Try again in a couple of seconds.',
   errPending: 'You already have a request under review. Please wait for the decision.', errRate: 'Too often. Wait a minute.',
   loading: 'Loading…', close: 'Close', save: 'Save', saved: 'Saved', cancel: 'Cancel',
   supportTitle: 'Support', supportHello: 'Salom! I am the Dukoncha assistant. Pick a question or type your own — I will answer right away.',

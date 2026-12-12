@@ -39,6 +39,7 @@ export function createBot(db: Db, config: Config): BotHandle {
   const admins = [...config.adminIds];
   const isAdmin = (ctx: Context) => !!ctx.from && config.adminIds.has(String(ctx.from.id));
   const webhookSecret = createHash('sha256').update('wh:' + config.sessionSecret).digest('hex').slice(0, 48);
+  // Кнопка открывает Mini App сразу на нужном экране (/order/5). Чужой заказ по такой ссылке не откроется: сервер отдаёт только свои.
   const appButton = (text: string, path = '') => new InlineKeyboard().webApp(text, config.publicUrl + '/' + path);
 
   /* ---------- тексты ---------- */
@@ -283,7 +284,7 @@ export function createBot(db: Db, config: Config): BotHandle {
     const lang = await langOf(String(ctx.from.id));
     await ctx.reply(bt(lang, 'supportTitle'), { parse_mode: 'HTML', reply_markup: supportKeyboard(lang) });
   });
-  const supportKeyboard = (lang: BotLang) => new InlineKeyboard().webApp(bt(lang, 'openSupport'), (config.publicUrl || 'https://t.me') + '/#/support').row().text(bt(lang, 'back'), 'u:menu');
+  const supportKeyboard = (lang: BotLang) => new InlineKeyboard().webApp(bt(lang, 'openSupport'), (config.publicUrl || 'https://t.me') + '/support').row().text(bt(lang, 'back'), 'u:menu');
 
   /** Экран внутри сообщения-меню: у анимации меняем подпись, у текста — сам текст. */
   async function show(ctx: Context, text: string, keyboard: InlineKeyboard) {

@@ -78,6 +78,12 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
   const imageQueue = semaphore(2, 8);          // картинки — тяжёлая работа процессора: 2 одновременно, 8 в очереди
   const mediaCache = lruCache<{ mime: string; content: Buffer }>(300, 40 * 1024 * 1024, (m) => m.content.length);
   let configCache: { body: unknown; until: number } | null = null;
+  /** Админ подтвердил 2FA в этой сессии (или 2FA ещё не требуется — только локальная разработка). */
+  const adminVerified = async (req: Request) => {
+    const row = (await db.query('SELECT secret, enabled FROM admin_2fa WHERE user_id=$1', [req.userId])).rows[0] as { secret: Buffer; enabled: boolean } | undefined;
+    if (row?.enabled) return readAdminProof(req.get('x-admin-proof'), req.userId, row.secret, config.sessionSecret);
+    return config.admin2fa !== 'required';
+  };
   app.disable('x-powered-by');
   app.set('trust proxy', 'loopback');           // настоящий IP берём только от своего обратного прокси (Caddy на этом же сервере)
   app.set('query parser', 'simple');            // без вложенных объектов в ?query — нечем «загрязнить» прототип
@@ -317,7 +323,9 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
   app.get('/api/topups/:id/receipt', route(async (req, res) => {
     if (!uuid.test(param(req, 'id'))) throw new AppError(404, 'missing');
     const row = (await db.query('SELECT user_id, receipt FROM topups WHERE id=$1', [param(req, 'id')])).rows[0];
-    if (!row?.receipt || (row.user_id !== req.userId && !req.isAdmin)) throw new AppError(404, 'missing');
+    if (!row?.receipt) throw new AppError(404, 'missing');
+    // Чужой чек видит только админ, и только после кода 2FA (как вся админка). Остальным — «не найдено», без подсказки, что он существует.
+    if (row.user_id !== req.userId && !(req.isAdmin && await adminVerified(req))) throw new AppError(404, 'missing');
     res.set('Cache-Control', 'private, max-age=600').type('image/webp').send(row.receipt);
   }));
 

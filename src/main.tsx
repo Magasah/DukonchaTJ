@@ -5,7 +5,7 @@ import './styles/components.css';
 import { dictionaries, type Lang } from './i18n';
 import { api } from './lib/api';
 import { go, useKeyboardFlag, useOnResume, useRoute } from './lib/hooks';
-import { initTelegram, paintChrome, tg } from './lib/telegram';
+import { initTelegram, normalizeLaunchUrl, paintChrome, tg } from './lib/telegram';
 import { AppContext, Button, ErrorState, Icon, Skeleton, TabBar, useToastState, type AppConfig, type Banner, type Me } from './ui';
 import { SeasonEffects } from './ui/Decor';
 import { Support } from './screens/Support';
@@ -20,6 +20,7 @@ import { OrderDetail, Orders } from './screens/Orders';
 import { Profile, type ThemeMode } from './screens/Profile';
 import { TopUp, Wallet } from './screens/Wallet';
 
+normalizeLaunchUrl();
 initTelegram();
 
 const readLocal = (key: string) => { try { return localStorage.getItem(key); } catch { return null; } };
