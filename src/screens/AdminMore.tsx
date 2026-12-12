@@ -1,4 +1,5 @@
 import { CoinAdjust } from './AdminCoins';
+import { Avatar } from '../ui/Avatar';
 import { useEffect, useRef, useState } from 'react';
 import { api, newKey } from '../lib/api';
 import { date, num, parseMoney, tjs } from '../lib/format';
@@ -92,7 +93,7 @@ export function Users() {
     <Field value={q} onChange={setQ} placeholder="ID, @username или имя" prefix={<Icon name="user" />} />
     {data.error && !data.data ? <ErrorState error={data.error} retry={data.reload} /> : !data.data ? <Skeleton height={300} /> :
       data.data.length ? <Group>{data.data.map((u) => <Row key={u.id} href={'#/admin/user/' + u.id}
-        icon={<span className="tile" style={{ background: '#8E8E93' }}>{u.photo_url ? <img src={u.photo_url} alt="" referrerPolicy="no-referrer" style={{ objectFit: 'cover' }} /> : <Icon name="user" />}</span>}
+        icon={<Avatar id={u.id} url={u.photo_url} className="tile gray avatar-tile" fallback={<Icon name="user" />} />}
         title={<>{who(u)}{u.blocked && <span className="danger-text"> · заблокирован</span>}</>}
         sub={`ID ${u.id} · был ${date(u.seen_at, lang)} · заказов ${u.orders}`} value={tjs(u.balance)} />)}</Group>
         : <Empty icon="users" title="Никого не нашли" />}
@@ -114,7 +115,7 @@ export function UserProfile({ id }: { id: string }) {
   }
   return <>
     <div className="profile-head">
-      <div className="avatar">{u.photo_url ? <img src={u.photo_url} alt="" referrerPolicy="no-referrer" /> : (u.first_name || '?')[0]}</div>
+      <Avatar id={u.id} url={u.photo_url} fallback={(u.first_name || '?')[0]} />
       <h2 className="t-title">{[u.first_name, u.last_name].filter(Boolean).join(' ') || 'Без имени'}</h2>
       {u.username && <a className="t-sub" href={'https://t.me/' + u.username}>@{u.username}</a>}
       {u.blocked && <Status label="Заблокирован" tone="danger" />}

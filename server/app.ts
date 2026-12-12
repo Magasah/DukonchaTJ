@@ -65,10 +65,12 @@ export type AppOptions = {
   botUsername?: () => string;
   /** Проверка подписки на канал (нужен бот). Нет — подписка не требуется. */
   membership?: Membership;
+  /** Аватарка пользователя через бота (getUserProfilePhotos). */
+  avatar?: (userId: string) => Promise<Buffer | null>;
 };
 
 export function createApp(db: Db, config: Config, notifier: Notifier, options: AppOptions = {}) {
-  const { mount: extra, botUsername = () => '', membership } = options;
+  const { mount: extra, botUsername = () => '', membership, avatar } = options;
   initSecretBox(config.sessionSecret);
   const app = express();
   const k = config.rateLimitScale;
@@ -134,7 +136,7 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
     "default-src 'self'",
     "script-src 'self' https://telegram.org",          // никаких inline-скриптов и eval: XSS не исполнится
     "style-src 'self' 'unsafe-inline'",                // style="" у React-компонентов
-    "img-src 'self' data: blob: https://t.me https://*.t.me https://telegram.org https://*.telegram.org",
+    "img-src 'self' data: blob: https://t.me https://*.t.me https://telegram.org https://*.telegram.org https://*.telesco.pe",   // аватарки Telegram (t.me/i/userpic → CDN telesco.pe)
     "font-src 'self'", "connect-src 'self'", "media-src 'self'", "worker-src 'none'", "manifest-src 'self'",
     "object-src 'none'", "base-uri 'none'", "form-action 'none'",
     "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org",   // открыть внутри себя может только Telegram Web
@@ -358,6 +360,21 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
     // Чужой чек видит только админ, и только после кода 2FA (как вся админка). Остальным — «не найдено», без подсказки, что он существует.
     if (row.user_id !== req.userId && !(req.isAdmin && await adminVerified(req))) throw new AppError(404, 'missing');
     res.set('Cache-Control', 'private, max-age=600').type('image/webp').send(row.receipt);
+  }));
+
+  /* ---------- аватарки ---------- */
+  // Своя — всем, чужая — только админу. Кэш в памяти на 6 часов, чтобы не дёргать Telegram.
+  const avatars = lruCache<Buffer | null>(2000, 20_000_000, (v) => v?.length ?? 1);
+  app.get('/api/avatar/:id', route(async (req, res) => {
+    const id = userIdParam(req);
+    if (id !== req.userId && !req.isAdmin) throw new AppError(404, 'missing');
+    let img = avatars.get(id);
+    if (img === undefined) {
+      img = avatar ? await avatar(id).catch(() => null) : null;
+      avatars.set(id, img, img ? 6 * 3600_000 : 30 * 60_000);
+    }
+    if (!img) throw new AppError(404, 'missing');
+    res.set('Cache-Control', 'private, max-age=21600').type('image/webp').send(img);
   }));
 
   /* ---------- танга и розыгрыши ---------- */

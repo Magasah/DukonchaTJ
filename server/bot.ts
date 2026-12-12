@@ -36,7 +36,7 @@ const cancelReasons: Record<string, string> = {
 const statusText: Record<string, string> = { paid: '🟡 Оплачен, ждёт', processing: '🔵 В работе', done: '✅ Выполнен', cancelled: '❌ Отменён' };
 const kindIcon: Record<string, string> = { stars: '⭐️', premium: '💎', steam: '🎮', product: '🛍' };
 
-export type BotHandle = { notifier: Notifier; membership: Membership; alerts: AdminAlerts; mount(app: Express): void; start(): Promise<void>; stop(): Promise<void>; username(): string };
+export type BotHandle = { notifier: Notifier; membership: Membership; avatar(userId: string): Promise<Buffer | null>; alerts: AdminAlerts; mount(app: Express): void; start(): Promise<void>; stop(): Promise<void>; username(): string };
 
 export function createBot(db: Db, config: Config): BotHandle {
   const bot = new Bot(config.botToken);
@@ -583,9 +583,23 @@ export function createBot(db: Db, config: Config): BotHandle {
   bot.catch((error) => console.error('bot error:', error.message));
 
   const useWebhook = config.production && config.publicUrl.startsWith('https://');
+  /** Аватарка из Telegram через бота (если в initData фото не пришло). Маленькая, WebP, без метаданных. */
+  async function avatar(userId: string): Promise<Buffer | null> {
+    const photos = await bot.api.getUserProfilePhotos(Number(userId), { limit: 1 });
+    const sizes = photos.photos[0];
+    if (!sizes?.length) return null;
+    const size = sizes.find((x) => x.width >= 160) ?? sizes[sizes.length - 1];
+    const file = await bot.api.getFile(size.file_id);
+    if (!file.file_path) return null;
+    const res = await fetch(`https://api.telegram.org/file/bot${config.botToken}/${file.file_path}`, { signal: AbortSignal.timeout(8000) });
+    if (!res.ok) return null;
+    return sharp(Buffer.from(await res.arrayBuffer()), { limitInputPixels: 4096 * 4096 }).resize(160, 160, { fit: 'cover' }).webp({ quality: 80 }).toBuffer();
+  }
+
   return {
     notifier,
     membership,
+    avatar,
     alerts,
     mount(app) {
       if (useWebhook) app.post('/tg/webhook', express.json({ limit: '1mb' }), webhookCallback(bot, 'express', { secretToken: webhookSecret }));

@@ -21,9 +21,11 @@ export class AppError extends Error {
 export async function upsertUser(db: Db, u: { id: string; username: string; firstName: string; lastName: string; photoUrl: string; languageCode?: string; isPremium?: boolean }) {
   await db.query(
     `INSERT INTO users (id, username, first_name, last_name, photo_url, language_code, is_premium, lang) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-     ON CONFLICT (id) DO UPDATE SET username=$2, first_name=$3, last_name=$4, photo_url=$5, language_code=$6, is_premium=$7, seen_at=now()`,
+     ON CONFLICT (id) DO UPDATE SET username=$2, first_name=$3, last_name=$4, photo_url=COALESCE(NULLIF($5, ''), users.photo_url), language_code=$6, is_premium=$7, seen_at=now()`,
     [u.id, u.username, u.firstName, u.lastName, u.photoUrl, u.languageCode ?? '', !!u.isPremium, u.languageCode === 'tg' ? 'tj' : 'ru']);
 }
+
+// Фото приходит только из Mini App (initData). Бот его не знает и шлёт пустое — пустое не затирает сохранённое.
 
 /** Блокировка строки пользователя: все денежные операции одного человека идут строго по очереди. */
 export async function lockUser(client: Tx, userId: string, byAdmin = false) {

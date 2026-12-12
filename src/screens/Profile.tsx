@@ -2,6 +2,7 @@ import type { Lang } from '../i18n';
 import { tjs } from '../lib/format';
 import { openLink } from '../lib/telegram';
 import { CoinsRow } from './Coins';
+import { Avatar } from '../ui/Avatar';
 import { Badge, Group, Row, Screen, Segmented, Switch, Tile, useApp } from '../ui';
 import { docTitle, legalDocs } from '../legal';
 import { langs } from '../i18n';
@@ -20,7 +21,7 @@ export function Profile({ theme, setTheme, setLang, decor, setDecor }: { theme: 
   const initials = name.split(' ').map((p) => p[0]).join('').slice(0, 2).toUpperCase();
   return <Screen>
     <div className="profile-head">
-      <div className="avatar">{u.photo_url ? <img src={u.photo_url} alt="" referrerPolicy="no-referrer" /> : initials}</div>
+      <Avatar id={u.id} url={u.photo_url} fallback={initials} />
       <h1 className="t-title">{name}</h1>
       {u.username && <span className="t-sub">@{u.username}</span>}
     </div>

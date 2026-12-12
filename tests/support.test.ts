@@ -31,3 +31,13 @@ test('фото в поддержку: только картинка, видит 
   }
   assert.equal((await user('/support/photo?key=bad', 'POST', png, 'image/png')).status, 400);
 });
+
+test('аватарка: бот не затирает фото из Mini App; чужую аватарку видит только админ', async () => {
+  const { upsertUser } = await import('../server/store.ts');
+  await upsertUser(h.db, { id: '3201', username: 'a', firstName: 'A', lastName: '', photoUrl: 'https://t.me/i/userpic/320/abc.svg' });
+  await upsertUser(h.db, { id: '3201', username: 'a', firstName: 'A', lastName: '', photoUrl: '' });   // сообщение боту
+  assert.equal((await h.db.query('SELECT photo_url FROM users WHERE id=3201')).rows[0].photo_url, 'https://t.me/i/userpic/320/abc.svg');
+  const stranger = await h.login('3202');
+  assert.equal((await stranger('/avatar/3201')).status, 404);
+  assert.equal((await stranger('/avatar/abc')).status, 404);
+});

@@ -19,7 +19,8 @@ const bot = config.botToken ? createBot(db, config) : null;
 const app = createApp(db, config, bot?.notifier ?? logNotifier, {
   mount: (express) => bot?.mount(express),
   botUsername: () => bot?.username() ?? '',
-  membership: bot?.membership,   // без бота (разработка) подписка не проверяется
+  membership: bot?.membership,
+  avatar: bot?.avatar,   // без бота (разработка) подписка не проверяется
 });
 const server = app.listen(config.port, config.host, () => {
   console.log(`Дӯконча API · http://${config.host}:${config.port} · ${config.production ? 'production' : 'development'}${bot ? '' : ' · без бота'}`);

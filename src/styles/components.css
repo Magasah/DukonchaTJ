@@ -583,3 +583,7 @@ button.row:active, a.row:active { background: var(--fill); }
 .fair-box { padding: var(--s4); display: flex; flex-direction: column; gap: 6px; }
 .fair-box code { font: 500 12px/17px ui-monospace, "SF Mono", Menlo, monospace; word-break: break-all; background: var(--fill); border-radius: 12px; padding: var(--s2) var(--s3); user-select: all; }
 @media (prefers-reduced-motion: reduce) { .coin-hero-img, .streak-day.now img, .reward-pop img, .reward-pop .t-title { animation: none; } }
+
+/* Аватарка-плитка в списке пользователей (админ) */
+.avatar-tile { border-radius: 50%; }
+.avatar-tile img, .avatar img { object-fit: cover; }
