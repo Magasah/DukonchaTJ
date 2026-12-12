@@ -7,6 +7,7 @@ import { readSession, signSession, verifyInitData } from './auth.ts';
 import { base32, checkTotp, cleanImage, decrypt, encrypt, limiter, readAdminProof, signAdminProof, totpUri } from './security.ts';
 import { randomBytes } from 'node:crypto';
 import type { Membership } from './membership.ts';
+import { loadShedder, lruCache, semaphore } from './guard.ts';
 import { safe, type Notifier } from './notify.ts';
 import { catalog, quote, validatePricing, type Kind } from './pricing.ts';
 import {
@@ -33,9 +34,13 @@ type Handler = (req: Request, res: Response) => Promise<unknown>;
 const route = (fn: Handler, middleware = false) => (req: Request, res: Response, next: NextFunction) => { fn(req, res).then(() => { if (middleware) next(); }, next); };
 const requestKey = (value: unknown) => { if (typeof value !== 'string' || !uuid.test(value)) throw new AppError(400, 'request_key'); return value; };
 const param = (req: Request, name: string) => String(req.params[name] ?? '');
+/** Строгий разбор id из адреса: мусор («1.5», «abc», 10^20) — сразу 404, до базы не доходит. */
+const intId = (req: Request) => { const v = param(req, 'id'); if (!/^[1-9]\d{0,9}$/.test(v) || Number(v) > 2_147_483_647) throw new AppError(404, 'missing'); return Number(v); };
+const userIdParam = (req: Request) => { const v = param(req, 'id'); if (!/^[1-9]\d{0,14}$/.test(v)) throw new AppError(404, 'missing'); return v; };
+const uuidId = (req: Request) => { const v = param(req, 'id'); if (!uuid.test(v)) throw new AppError(404, 'missing'); return v; };
 
 /** Картинка от админа (баннеры, товары) → WebP. Та же строгая проверка, что и у чеков. */
-const toWebp = async (body: unknown, w: number, h: number, q = 82) => (await cleanImage(body, w, h, q)).webp;
+const toWebp = async (body: unknown, w: number, h: number, q = 82) => (await cleanImage(body, w, h, q)).webp;   // админ: без очереди
 
 /** Что из тела запроса записать в журнал админа: без картинок и длинных текстов. */
 function summarize(body: unknown): Record<string, unknown> {
@@ -59,13 +64,20 @@ export type AppOptions = {
 export function createApp(db: Db, config: Config, notifier: Notifier, options: AppOptions = {}) {
   const { mount: extra, botUsername = () => '', membership } = options;
   const app = express();
-  const perUser = limiter(40, 60_000);          // изменения от одного пользователя
+  const k = config.rateLimitScale;
+  const perUser = limiter(40 * k, 60_000);          // изменения от одного пользователя
   // У мобильных операторов много абонентов за одним IP (CGNAT), поэтому лимиты по IP щедрые, а строгие — по пользователю.
-  const perIp = limiter(600, 60_000);           // запросы к API с одного IP (флуд)
-  const authIp = limiter(120, 60_000);          // вход с одного IP (перебор)
-  const uploads = limiter(12, 10 * 60_000);     // загрузки картинок
+  const perIp = limiter(600 * k, 60_000);           // запросы БЕЗ входа с одного IP (флуд по публичным адресам)
+  const perUserAll = limiter(300 * k, 60_000);      // любые запросы одного аккаунта (вход есть только через подпись Telegram)
+  const authIp = limiter(120 * k, 60_000);          // вход с одного IP (перебор)
+  const uploads = limiter(12 * k, 10 * 60_000);     // загрузки картинок
   const otpTries = limiter(5, 10 * 60_000, 'otp_rate');  // перебор кода 2FA
-  const subChecks = limiter(12, 60_000);        // кнопка «Проверить подписку»
+  const subChecks = limiter(12 * k, 60_000);        // кнопка «Проверить подписку»
+  const supportMsgs = limiter(12 * k, 60_000);      // сообщения в поддержку (каждое — уведомление админу)
+  const shedder = loadShedder(300 * Math.min(k, 10), 250);
+  const imageQueue = semaphore(2, 8);          // картинки — тяжёлая работа процессора: 2 одновременно, 8 в очереди
+  const mediaCache = lruCache<{ mime: string; content: Buffer }>(300, 40 * 1024 * 1024, (m) => m.content.length);
+  let configCache: { body: unknown; until: number } | null = null;
   app.disable('x-powered-by');
   app.set('trust proxy', 'loopback');           // настоящий IP берём только от своего обратного прокси (Caddy на этом же сервере)
   app.set('query parser', 'simple');            // без вложенных объектов в ?query — нечем «загрязнить» прототип
@@ -120,30 +132,45 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
       'X-Permitted-Cross-Domain-Policies': 'none',
       ...(config.production ? { 'Strict-Transport-Security': 'max-age=63072000; includeSubDomains; preload' } : {}),
     });
-    if (req.path.startsWith('/api/')) { try { perIp.hit(ip(req)); } catch (error) { return next(error); } }
+    // Вошедших считаем по аккаунту, а не по IP: у мобильных операторов сотни абонентов за одним адресом.
+    if ((req.path.startsWith('/api/') || req.path.startsWith('/media/')) && !req.get('authorization')) { try { perIp.hit(ip(req)); } catch (error) { return next(error); } }
     next();
   });
+  // Перегрузка: API отвечает «занято» сразу, а не копит очередь до падения. Вебхук бота и статика не трогаем.
+  app.use('/api', shedder.middleware);
   extra?.(app);   // вебхук бота подключается до JSON-парсера API
 
   /* ---------- публичное ---------- */
   app.get('/media/:id', route(async (req, res) => {
-    if (!uuid.test(param(req, 'id'))) throw new AppError(404, 'missing');
-    const row = (await db.query('SELECT mime, content FROM media WHERE id=$1', [param(req, 'id')])).rows[0];
-    if (!row) throw new AppError(404, 'missing');
+    const id = uuidId(req);
+    let row = mediaCache.get(id);
+    if (!row) {
+      row = (await db.query('SELECT mime, content FROM media WHERE id=$1', [id])).rows[0];
+      if (!row) throw new AppError(404, 'missing');
+      mediaCache.set(id, row, 60 * 60_000);   // картинки баннеров неизменны — держим в памяти, а не грузим из базы
+    }
     res.set('Cache-Control', 'public, max-age=31536000, immutable').type(row.mime).send(row.content);
   }));
   app.use('/api', (_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
   // Оформление и баннеры — до входа, чтобы первый экран рисовался сразу в нужном стиле.
+  // Публичный и самый частый запрос — 10 секунд из памяти: тысяча открытий в секунду не дойдёт до базы.
   app.get('/api/config', route(async (_req, res) => {
-    const s = await appSettings();
-    res.json({ season: s.season, effects: s.effects, maintenance: s.maintenance, maintenanceText: s.maintenanceText, contacts: s.contacts, termsVersion: TERMS_VERSION, banners: await liveBanners(db, s.season) });
+    if (!configCache || configCache.until < Date.now()) {
+      const s = await appSettings();
+      configCache = { body: { season: s.season, effects: s.effects, maintenance: s.maintenance, maintenanceText: s.maintenanceText, contacts: s.contacts, termsVersion: TERMS_VERSION, banners: await liveBanners(db, s.season) }, until: Date.now() + 10_000 };
+    }
+    res.json(configCache.body);
   }));
 
   /* ---------- вход ---------- */
   app.post('/api/auth', express.json({ limit: '16kb' }), route(async (req, res) => {
     authIp.hit(ip(req));
     let user = verifyInitData(req.body?.initData, config.botToken);
-    if (!user && config.devUserId && !req.body?.initData && loopback.has(req.socket.remoteAddress ?? '')) {
+    // Вход без Telegram — только для разработки и только напрямую с этого компьютера:
+    // не через прокси (нет X-Forwarded-For), адрес localhost. На сервере с https DEV_USER_ID запрещён конфигом.
+    const direct = loopback.has(req.socket.remoteAddress ?? '') && !req.get('x-forwarded-for') && !req.get('forwarded') && !req.get('x-real-ip')
+      && /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(req.get('host') ?? '');
+    if (!user && config.devUserId && !req.body?.initData && direct) {
       user = { id: config.devUserId, username: 'dev_user', firstName: 'Dev', lastName: '', photoUrl: '', languageCode: 'ru', isPremium: false };
     }
     if (!user) throw new AppError(401, 'auth');
@@ -154,9 +181,11 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
   app.use('/api', route(async (req) => {
     const token = /^Bearer (.+)$/.exec(req.get('authorization') ?? '')?.[1];
     const session = readSession(token, config.sessionSecret);
-    if (!session || session.version !== await sessionVersion(session.userId)) throw new AppError(401, 'auth');
+    if (!session) { perIp.hit(ip(req)); throw new AppError(401, 'auth'); }   // мусорный токен не обходит лимит по IP
+    if (session.version !== await sessionVersion(session.userId)) throw new AppError(401, 'auth');
     req.userId = session.userId;
     req.isAdmin = config.adminIds.has(session.userId) || (!config.production && session.userId === config.devUserId && config.adminIds.size === 0);
+    perUserAll.hit(session.userId);
     if (req.method !== 'GET') perUser.hit(session.userId);
   }, true));
 
@@ -225,15 +254,15 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
     res.json({ price: q.price, version: q.version });
   }));
   app.get('/api/shop', route(async (_req, res) => { res.json(await shop(db)); }));
-  app.get('/api/shop/products/:id', route(async (req, res) => { res.json(await shopProduct(db, Number(param(req, 'id')) || 0)); }));
+  app.get('/api/shop/products/:id', route(async (req, res) => { res.json(await shopProduct(db, intId(req))); }));
   app.post('/api/banners/:id/click', route(async (req, res) => {
-    await db.query('UPDATE banners SET clicks=clicks+1 WHERE id=$1', [Number(param(req, 'id')) || 0]);
+    await db.query('UPDATE banners SET clicks=clicks+1 WHERE id=$1', [intId(req)]);
     res.json({ ok: true });
   }));
 
   app.get('/api/orders', route(async (req, res) => { res.json(await userOrders(db, req.userId)); }));
   app.get('/api/orders/:id', route(async (req, res) => {
-    const row = (await db.query(`SELECT ${orderFields} FROM orders WHERE id=$1 AND user_id=$2`, [Number(param(req, 'id')) || 0, req.userId])).rows[0];
+    const row = (await db.query(`SELECT ${orderFields} FROM orders WHERE id=$1 AND user_id=$2`, [intId(req), req.userId])).rows[0];
     if (!row) throw new AppError(404, 'missing');
     res.json(row);
   }));
@@ -247,11 +276,11 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
 
   const linkFor = async (t: { method_id: string; pay_amount: number }) => appLink((await methods(db, false)).find((m) => m.id === t.method_id)?.app_link ?? '', t.pay_amount);
   app.post('/api/orders/:id/review', route(async (req, res) => {
-    const id = await addReview(db, req.userId, Number(param(req, 'id')) || 0, req.body?.rating, req.body?.text);
+    const id = await addReview(db, req.userId, intId(req), req.body?.rating, req.body?.text);
     safe(notifier.reviewCreated(id));
     res.json({ ok: true });
   }));
-  app.post('/api/orders/:id/review/skip', route(async (req, res) => { await skipReview(db, req.userId, Number(param(req, 'id')) || 0); res.json({ ok: true }); }));
+  app.post('/api/orders/:id/review/skip', route(async (req, res) => { await skipReview(db, req.userId, intId(req)); res.json({ ok: true }); }));
   app.get('/api/reviews', route(async (req, res) => {
     const category = typeof req.query.category === 'string' && /^[a-z0-9-]{2,32}$/.test(req.query.category) ? req.query.category : undefined;
     res.json(await publicReviews(db, category));
@@ -279,7 +308,7 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
   }));
   app.post('/api/topups/:id/receipt', route(async (req, res) => {
     if (!uuid.test(param(req, 'id'))) throw new AppError(404, 'missing');
-    const clean = await cleanImage(req.body, 1600, 2400);
+    const clean = await imageQueue(() => cleanImage(req.body, 1600, 2400));
     const before = await openTopup(db, req.userId);
     const topup = await attachReceipt(db, req.userId, param(req, 'id'), { image: clean.webp, sha256: clean.sha256, phash: clean.phash });
     if (before?.status === 'draft') safe(notifier.topupSubmitted(topup!.id));
@@ -295,6 +324,7 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
   /* ---------- поддержка ---------- */
   app.get('/api/support', route(async (req, res) => { res.json(await myTicket(db, req.userId)); }));
   app.post('/api/support/messages', route(async (req, res) => {
+    supportMsgs.hit(req.userId);
     const text = typeof req.body?.text === 'string' ? req.body.text : '';
     const transcript = Array.isArray(req.body?.transcript) ? req.body.transcript : [];
     const result = await userMessage(db, req.userId, text, requestKey(req.body?.requestKey), transcript);
@@ -411,16 +441,16 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
     const { decision, reason } = req.body ?? {};
     if (!uuid.test(param(req, 'id')) || !['approved', 'rejected'].includes(decision)) throw new AppError(400, 'invalid');
     if (decision === 'rejected' && (typeof reason !== 'string' || !reason.trim())) throw new AppError(400, 'reason');
-    const result = await reviewTopup(db, param(req, 'id'), req.userId, decision, typeof reason === 'string' ? reason.trim() : '');
-    if (result.changed) safe(notifier.topupReviewed(param(req, 'id')));
+    const result = await reviewTopup(db, uuidId(req), req.userId, decision, typeof reason === 'string' ? reason.trim() : '');
+    if (result.changed) safe(notifier.topupReviewed(uuidId(req)));
     res.json(result);
   }));
   app.post('/api/admin/orders/:id/status', route(async (req, res) => {
     const { status, reason, delivery } = req.body ?? {};
     if (!['processing', 'done', 'cancelled'].includes(status)) throw new AppError(400, 'invalid');
-    const result = await setOrderStatus(db, Number(param(req, 'id')) || 0, req.userId, status, typeof reason === 'string' ? reason.trim() : '',
+    const result = await setOrderStatus(db, intId(req), req.userId, status, typeof reason === 'string' ? reason.trim() : '',
       typeof delivery === 'string' ? delivery.trim() : '');
-    if (result.changed) safe(notifier.orderUpdated(Number(param(req, 'id'))));
+    if (result.changed) safe(notifier.orderUpdated(intId(req)));
     res.json(result);
   }));
 
@@ -467,54 +497,54 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
   app.put('/api/admin/categories/:id', route(async (req, res) => { res.json(await saveCategory(db, param(req, 'id'), req.body ?? {})); }));
   app.post('/api/admin/products/preview', route(async (req, res) => { res.json(await previewPrice(db, req.body ?? {})); }));
   app.post('/api/admin/products', route(async (req, res) => { res.json(await saveProduct(db, null, req.body ?? {})); }));
-  app.put('/api/admin/products/:id', route(async (req, res) => { res.json(await saveProduct(db, Number(param(req, 'id')) || -1, req.body ?? {})); }));
-  app.post('/api/admin/products/:id/archive', route(async (req, res) => { res.json(await archiveProduct(db, Number(param(req, 'id')) || 0)); }));
+  app.put('/api/admin/products/:id', route(async (req, res) => { res.json(await saveProduct(db, intId(req), req.body ?? {})); }));
+  app.post('/api/admin/products/:id/archive', route(async (req, res) => { res.json(await archiveProduct(db, intId(req))); }));
 
   app.get('/api/admin/reviews', route(async (_req, res) => { res.json(await adminReviews(db)); }));
-  app.put('/api/admin/reviews/:id', route(async (req, res) => { res.json(await moderateReview(db, Number(param(req, 'id')) || 0, req.body ?? {})); }));
+  app.put('/api/admin/reviews/:id', route(async (req, res) => { res.json(await moderateReview(db, intId(req), req.body ?? {})); }));
   app.get('/api/admin/app', route(async (_req, res) => { res.json(await getApp(db)); }));
-  app.put('/api/admin/app', route(async (req, res) => { const value = await saveApp(db, req.body); appCache = null; res.json(value); }));
+  app.put('/api/admin/app', route(async (req, res) => { const value = await saveApp(db, req.body); appCache = null; configCache = null; res.json(value); }));
 
   app.get('/api/admin/banners', route(async (_req, res) => { res.json(await allBanners(db)); }));
-  app.post('/api/admin/banners', route(async (req, res) => { res.json(await saveBanner(db, null, req.body ?? {})); }));
-  app.put('/api/admin/banners/:id', route(async (req, res) => { res.json(await saveBanner(db, Number(param(req, 'id')) || -1, req.body ?? {})); }));
+  app.post('/api/admin/banners', route(async (req, res) => { configCache = null; res.json(await saveBanner(db, null, req.body ?? {})); }));
+  app.put('/api/admin/banners/:id', route(async (req, res) => { configCache = null; res.json(await saveBanner(db, intId(req), req.body ?? {})); }));
   app.post('/api/admin/media', route(async (req, res) => { res.json({ url: await saveMedia(db, await toWebp(req.body, 1600, 1600, 84), 'image/webp') }); }));
 
   app.get('/api/admin/users', route(async (req, res) => { res.json(await searchUsers(db, String(req.query.q ?? '').slice(0, 64))); }));
-  app.get('/api/admin/users/:id', route(async (req, res) => { res.json(await userProfile(db, param(req, 'id'))); }));
+  app.get('/api/admin/users/:id', route(async (req, res) => { res.json(await userProfile(db, userIdParam(req))); }));
   app.post('/api/admin/users/:id/block', route(async (req, res) => {
     if (typeof req.body?.blocked !== 'boolean') throw new AppError(400, 'invalid');
-    if (config.adminIds.has(param(req, 'id'))) throw new AppError(400, 'admin');
-    await setBlocked(db, param(req, 'id'), req.body.blocked, String(req.body.reason ?? ''));
-    if (req.body.blocked) await bumpSessions(param(req, 'id'));
-    res.json(await userProfile(db, param(req, 'id')));
+    if (config.adminIds.has(userIdParam(req))) throw new AppError(400, 'admin');
+    await setBlocked(db, userIdParam(req), req.body.blocked, String(req.body.reason ?? ''));
+    if (req.body.blocked) await bumpSessions(userIdParam(req));
+    res.json(await userProfile(db, userIdParam(req)));
   }));
   app.post('/api/admin/users/:id/sessions/reset', route(async (req, res) => {
-    await bumpSessions(param(req, 'id'));
+    await bumpSessions(userIdParam(req));
     res.json({ ok: true });
   }));
   app.post('/api/admin/users/:id/note', route(async (req, res) => {
-    await setNote(db, param(req, 'id'), String(req.body?.note ?? ''));
+    await setNote(db, userIdParam(req), String(req.body?.note ?? ''));
     res.json({ ok: true });
   }));
   app.post('/api/admin/users/:id/adjust', route(async (req, res) => {
     const note = String(req.body?.note ?? '');
-    const result = await adjustBalance(db, param(req, 'id'), req.userId, req.body?.amount, note, requestKey(req.body?.requestKey));
-    if (!result.replay) safe(notifier.balanceAdjusted(param(req, 'id'), req.body.amount, note));
-    res.json(await userProfile(db, param(req, 'id')));
+    const result = await adjustBalance(db, userIdParam(req), req.userId, req.body?.amount, note, requestKey(req.body?.requestKey));
+    if (!result.replay) safe(notifier.balanceAdjusted(userIdParam(req), req.body.amount, note));
+    res.json(await userProfile(db, userIdParam(req)));
   }));
 
   app.get('/api/admin/support', route(async (_req, res) => { res.json(await adminTickets(db)); }));
-  app.get('/api/admin/support/:id', route(async (req, res) => { res.json(await adminTicket(db, Number(param(req, 'id')) || 0)); }));
+  app.get('/api/admin/support/:id', route(async (req, res) => { res.json(await adminTicket(db, intId(req))); }));
   app.post('/api/admin/support/:id/reply', route(async (req, res) => {
     const text = String(req.body?.text ?? '');
-    const userId = await adminReply(db, Number(param(req, 'id')) || 0, req.userId, text);
+    const userId = await adminReply(db, intId(req), req.userId, text);
     safe(notifier.supportReply(userId, text.trim()));
-    res.json(await adminTicket(db, Number(param(req, 'id'))));
+    res.json(await adminTicket(db, intId(req)));
   }));
   app.post('/api/admin/support/:id/close', route(async (req, res) => {
-    await closeTicket(db, Number(param(req, 'id')) || 0, req.userId, true);
-    res.json(await adminTicket(db, Number(param(req, 'id'))));
+    await closeTicket(db, intId(req), req.userId, true);
+    res.json(await adminTicket(db, intId(req)));
   }));
 
   app.use('/api', (_req, _res, next) => next(new AppError(404, 'missing')));
@@ -534,6 +564,8 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
     if (e.status === 413) return res.status(413).json({ error: 'too_large' });
     if (e.status && e.status >= 400 && e.status < 500) return res.status(e.status).json({ error: 'invalid' });
     if (e.code === 'P0001') return res.status(402).json({ error: 'balance' });
+    // Неверный формат данных для базы (число вне диапазона, не тот тип, нарушен CHECK) — ошибка клиента, а не сервера.
+    if (['22P02', '22003', '22007', '22008', '22001', '23514', '23502'].includes(e.code ?? '')) return res.status(400).json({ error: 'invalid' });
     if (e.code === '23505') return res.status(409).json({ error: 'conflict' });
     console.error('Request failed:', e.code ?? '', e.message);
     res.status(500).json({ error: 'server' });

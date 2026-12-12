@@ -1,0 +1,41 @@
+# systemd: /etc/systemd/system/dukoncha.service
+# sudo systemctl daemon-reload && sudo systemctl enable --now dukoncha
+[Unit]
+Description=Dukoncha (Telegram Mini App + bot)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=dukoncha
+Group=dukoncha
+WorkingDirectory=/opt/dukoncha
+EnvironmentFile=/opt/dukoncha/.env
+ExecStart=/usr/bin/node server/index.ts
+Restart=always
+RestartSec=3
+# Падение → перезапуск; 5 падений за минуту → стоп (чтобы не крутиться в цикле).
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+# Песочница: процесс не может ничего записать на диск, повысить права, читать чужие домашние папки.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+# Ресурсы: утечка или атака не съест весь сервер.
+MemoryMax=700M
+TasksMax=256
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

@@ -8,7 +8,15 @@ export type Db = pg.Pool;
 export type Tx = pg.PoolClient;
 
 export function createPool(url: string): Db {
-  const pool = new pg.Pool({ connectionString: url, max: 10, idleTimeoutMillis: 30_000 });
+  const pool = new pg.Pool({
+    connectionString: url,
+    max: Number(process.env.DB_POOL_MAX ?? 15),
+    idleTimeoutMillis: 30_000,
+    connectionTimeoutMillis: 5_000,               // нет свободного соединения 5 с — ошибка сразу, а не вечное ожидание
+    statement_timeout: 10_000,                    // ни один запрос не держит базу дольше 10 с
+    idle_in_transaction_session_timeout: 15_000,  // зависшая транзакция не держит блокировки строк
+    application_name: 'dukoncha',
+  });
   pool.on('error', (error) => console.error('PostgreSQL pool error', error.message));
   return pool;
 }

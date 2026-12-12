@@ -166,7 +166,12 @@ export function limiter(limit: number, windowMs: number, code = 'rate') {
     hit(key: string) {
       const now = Date.now();
       const entry = hits.get(key);
-      if (!entry || entry.until < now) { hits.set(key, { n: 1, until: now + windowMs }); return; }
+      if (!entry || entry.until < now) {
+        // Атака с миллионов адресов (IPv6) не должна съесть память: при переполнении начинаем окно заново.
+        if (hits.size >= 200_000) hits.clear();
+        hits.set(key, { n: 1, until: now + windowMs });
+        return;
+      }
       if (++entry.n > limit) throw new AppError(429, code, { retryAfter: Math.ceil((entry.until - now) / 1000) });
     },
     reset(key: string) { hits.delete(key); },

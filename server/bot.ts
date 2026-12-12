@@ -194,6 +194,20 @@ export function createBot(db: Db, config: Config): BotHandle {
     },
   };
 
+  /* ---------- антиспам: не больше 20 действий в минуту от одного человека (админов не ограничиваем) ---------- */
+  const floods = new Map<number, { n: number; until: number; warned: boolean }>();
+  setInterval(() => { const now = Date.now(); for (const [k, v] of floods) if (v.until < now) floods.delete(k); }, 60_000).unref();
+  bot.use(async (ctx, next) => {
+    const id = ctx.from?.id;
+    if (!id || config.adminIds.has(String(id))) return next();
+    const now = Date.now();
+    let e = floods.get(id);
+    if (!e || e.until < now) { if (floods.size > 100_000) floods.clear(); e = { n: 0, until: now + 60_000, warned: false }; floods.set(id, e); }
+    if (++e.n <= 20) return next();
+    if (ctx.callbackQuery) return void ctx.answerCallbackQuery({ text: '⏳' }).catch(() => {});
+    if (!e.warned && ctx.chat?.type === 'private') { e.warned = true; await ctx.reply('⏳ Слишком часто. Подождите минуту.').catch(() => {}); }
+  });
+
   /* ---------- покупатель: язык → подписка → меню (inline-кнопки, всё редактируется на месте) ---------- */
   const saveUser = (from: NonNullable<Context['from']>) => upsertUser(db, { id: String(from.id), username: from.username ?? '', firstName: from.first_name ?? '',
     lastName: from.last_name ?? '', photoUrl: '', languageCode: from.language_code ?? '', isPremium: from.is_premium === true });
