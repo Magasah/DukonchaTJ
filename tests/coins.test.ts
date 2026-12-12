@@ -72,3 +72,23 @@ test('pickWinners: детерминирован и учитывает число
   assert.deepEqual(pickWinners('x', entries, 2), pickWinners('x', entries, 2));
   assert.equal(pickWinners('x', entries, 5).length, 2);
 });
+
+test('таблица лидеров: место по приглашениям, без id; призы прошлого месяца — один раз', async () => {
+  const { payLeaderPrizes, monthStart } = await import('../server/coins.ts');
+  for (const id of ['2101', '2102', '2103']) await h.login(id);
+  const prev = monthStart(-1).from;
+  // 2101 пригласил двоих, 2102 — одного (в прошлом месяце)
+  await h.db.query(`INSERT INTO coin_ledger (user_id, amount, kind, ref, created_at) VALUES
+    (2101, 300, 'referral', 'a1', $1::timestamptz + interval '1 day'), (2101, 300, 'referral', 'a2', $1::timestamptz + interval '2 day'),
+    (2102, 300, 'referral', 'b1', $1::timestamptz + interval '3 day')`, [prev]);
+  const first = await payLeaderPrizes(h.db);
+  assert.deepEqual(first.map((w) => [w.user_id, w.place, w.coins]), [['2101', 1, 1000], ['2102', 2, 500]]);
+  assert.equal((await payLeaderPrizes(h.db)).length, 0, 'второй раз не платит');
+  // текущий месяц
+  await h.db.query("INSERT INTO coin_ledger (user_id, amount, kind, ref) VALUES (2103, 300, 'referral', 'c1')");
+  const me = await h.login('2103');
+  const board = (await me('/coins/leaderboard')).body;
+  assert.equal(board.referrals.top[0].me, true);
+  assert.equal(board.referrals.me.place, 1);
+  assert.ok(!JSON.stringify(board).includes('2101'), 'id не раскрываются');
+});

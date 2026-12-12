@@ -11,7 +11,7 @@ import type { Membership } from './membership.ts';
 import { initSecretBox } from './secretbox.ts';
 import {
   adjustCoins, adminGiveaways, adminTasks, cancelGiveaway, checkin, claimTask, coinBalance, coinStats, coinsOverview, createGiveaway, drawGiveaway,
-  getCoinSettings, getGiveaway, joinGiveaway, listGiveaways, maxSpend, reviewReward, saveCoinSettings, saveTask, setReferrer,
+  getCoinSettings, getGiveaway, joinGiveaway, leaderboard, listGiveaways, maxSpend, reviewReward, saveCoinSettings, saveTask, setReferrer,
 } from './coins.ts';
 import { loadShedder, lruCache, semaphore } from './guard.ts';
 import { audienceSize, createBroadcast, listBroadcasts, stopBroadcast, validate as validateBroadcast } from './broadcast.ts';
@@ -23,7 +23,7 @@ import {
 } from './store.ts';
 import {
   adminReply, adminTicket, adminTickets, allBanners, closeTicket, getApp, liveBanners, myTicket, saveApp, saveBanner, saveMedia,
-  searchUsers, setBlocked, setNote, supportPhoto, userMessage, userProfile, type AppSettings,
+  searchUsers, setBlocked, setNote, supportPhoto, userMessage, getQuickReplies, saveQuickReplies, userProfile, type AppSettings,
   addReview, adminReviews, moderateReview, pendingReview, publicReviews, skipReview,
 } from './features.ts';
 
@@ -388,6 +388,7 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
   /* ---------- танга и розыгрыши ---------- */
   const coinActs = limiter(30 * k, 60_000);
   app.get('/api/coins', route(async (req, res) => { res.json(await coinsOverview(db, req.userId)); }));
+  app.get('/api/coins/leaderboard', route(async (req, res) => { res.json(await leaderboard(db, req.userId)); }));
   /** Сколько танга можно списать в заказ: сервер считает по своей цене и прибыли, клиенту — только итог. */
   app.post('/api/coins/max', route(async (req, res) => {
     const pricing = await getPricing(db);
@@ -692,6 +693,8 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
   }));
   app.post('/api/admin/giveaways/:id/cancel', route(async (req, res) => { res.json(await cancelGiveaway(db, intId(req))); }));
   app.get('/api/admin/support', route(async (_req, res) => { res.json(await adminTickets(db)); }));
+  app.get('/api/admin/quick-replies', route(async (_req, res) => { res.json(await getQuickReplies(db)); }));
+  app.put('/api/admin/quick-replies', route(async (req, res) => { res.json(await saveQuickReplies(db, req.body?.list)); }));
   app.get('/api/admin/support/:id', route(async (req, res) => { res.json(await adminTicket(db, intId(req))); }));
   app.post('/api/admin/support/:id/reply', route(async (req, res) => {
     const text = String(req.body?.text ?? '');

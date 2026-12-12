@@ -9,7 +9,7 @@ import { date, num, tjs } from '../lib/format';
 import { invalidate, useQuery } from '../lib/hooks';
 import { haptic, openLink } from '../lib/telegram';
 import { COIN, CoinAmount } from './CoinsRow';
-import { Button, Card, CopyButton, Empty, ErrorState, Group, Icon, Row, Screen, Skeleton, Status, Tile, errorText, useApp } from '../ui';
+import { Button, Card, CopyButton, Empty, ErrorState, Group, Icon, Row, Screen, Skeleton, Segmented, Status, Tile, errorText, useApp } from '../ui';
 
 type Rules = { cashbackBps: number; maxSpendBps: number; referrerReward: number; inviteeReward: number; referralMinOrder: number; reviewReward: number; expireDays: number };
 type Overview = {
@@ -116,6 +116,10 @@ export function CoinsScreen() {
         sub={active ? t.joinFree : t.giveawaysEmpty} value={active ? String(active) : undefined} />
     </Group>
 
+    <Group>
+      <Row href="#/leaders" icon={<Tile img="/brand/tanga/trophy.webp" tone="plain" />} title={t.leadersTitle} sub={t.leadersInvites + ' · ' + t.leadersCoins} />
+    </Group>
+
     {/* приглашения */}
     {link && <Card>
       <img className="card-banner" src="/brand/tanga/banner-referral.webp" alt="" />
@@ -152,6 +156,37 @@ export function CoinsScreen() {
         value={<span className={h.amount > 0 ? 'plus' : ''}><CoinAmount n={h.amount} sign /></span>} />)
         : <div style={{ padding: 16 }}><Empty icon="coin" title={t.coinsEmpty} /></div>}
     </Group>
+  </Screen>;
+}
+
+/* ---------- #/leaders ---------- */
+type Board = { top: { place: number; name: string; score: number; me: boolean }[]; me: { place: number; score: number } | null };
+export function LeadersScreen() {
+  const { t, lang } = useApp();
+  const data = useQuery<{ month: string; endsAt: string; prizes: number[]; referrals: Board; coins: Board }>('/coins/leaderboard', { poll: 30_000 });
+  const [tab, setTab] = useState<'referrals' | 'coins'>('referrals');
+  if (data.error && !data.data) return <Screen title={t.leadersTitle} back="coins"><ErrorState error={data.error} retry={data.reload} /></Screen>;
+  if (!data.data) return <Screen title={t.leadersTitle} back="coins"><Skeleton height={120} /><Skeleton height={360} /></Screen>;
+  const d = data.data, b = d[tab];
+  const medal = (p: number) => (p === 1 ? '🥇' : p === 2 ? '🥈' : p === 3 ? '🥉' : String(p));
+  const score = (n: number) => (tab === 'referrals' ? fill(t.friendsN, { n }) : <CoinAmount n={n} />);
+  return <Screen title={t.leadersTitle} back="coins">
+    <div className="coin-hero">
+      <img className="art-sm" src="/brand/tanga/trophy.webp" alt="" />
+      <div className="grow">
+        <span className="t-headline">{fill(t.leadersEnds, { date: date(d.endsAt, lang) })}</span>
+        {d.prizes.some((n) => n > 0) && <span className="t-sub">{fill(t.leadersPrizes, { a: num(d.prizes[0]), b: num(d.prizes[1]), c: num(d.prizes[2]) })}</span>}
+      </div>
+    </div>
+    <Segmented<'referrals' | 'coins'> value={tab} onChange={setTab} options={[{ value: 'referrals', label: t.leadersInvites }, { value: 'coins', label: t.leadersCoins }]} />
+    <Group footer={tab === 'referrals' ? t.leadersHint : undefined}>
+      {b.top.length ? b.top.map((x) => <Row key={x.place + x.name} icon={<span className={'place' + (x.place <= 3 ? ' top' : '')}>{medal(x.place)}</span>}
+        title={x.name + (x.me ? ` (${t.youMark})` : '')} value={score(x.score)} strong={x.me} />)
+        : <div style={{ padding: 16 }}><Empty icon="trophy" title={t.leadersEmpty} /></div>}
+    </Group>
+    <Card tight>
+      <div className="card-row"><span className="t-headline">{b.me ? fill(t.leadersYou, { place: b.me.place }) : t.leadersNoYou}</span>{b.me && <span className="num">{score(b.me.score)}</span>}</div>
+    </Card>
   </Screen>;
 }
 

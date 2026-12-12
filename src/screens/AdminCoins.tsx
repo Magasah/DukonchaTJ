@@ -6,7 +6,7 @@ import { useQuery } from '../lib/hooks';
 import { Button, Card, Empty, ErrorState, Field, Group, Notice, Row, Segmented, Sheet, Skeleton, Status, Switch, Tile, errorText, useApp } from '../ui';
 import type { Giveaway } from './Coins';
 
-type Settings = { enabled: boolean; cashbackBps: number; maxSpendBps: number; checkin: number[]; referrerReward: number; inviteeReward: number; referralMinOrder: number; reviewReward: number; expireDays: number };
+type Settings = { leaderPrizes: number[]; enabled: boolean; cashbackBps: number; maxSpendBps: number; checkin: number[]; referrerReward: number; inviteeReward: number; referralMinOrder: number; reviewReward: number; expireDays: number };
 type Task = { id: number; channel: string; title: string; title_tj: string; title_en: string; reward: number; sponsor: string; active: boolean; position: number; claimed: number };
 type Data = { settings: Settings; stats: { issued: number; spent: number; expired: number; outstanding: number; checkins_today: number; referred: number }; tasks: Task[]; giveaways: Giveaway[] };
 
@@ -72,16 +72,17 @@ function SettingsForm({ initial, saved }: { initial: Settings; saved(): void }) 
   const [f, setF] = useState({
     cashback: String(initial.cashbackBps / 100), maxSpend: String(initial.maxSpendBps / 100), checkin: initial.checkin.join(' '),
     referrer: String(initial.referrerReward), invitee: String(initial.inviteeReward), minOrder: String(initial.referralMinOrder / 100),
-    review: String(initial.reviewReward), expire: String(initial.expireDays),
+    review: String(initial.reviewReward), expire: String(initial.expireDays), leaders: (initial.leaderPrizes ?? [1000, 500, 250]).join(' '),
   });
   const set = (k: keyof typeof f) => (v: string) => setF({ ...f, [k]: v });
   const checkin = f.checkin.trim().split(/[\s,]+/).map(int);
+  const leaders = f.leaders.trim().split(/[\s,]+/).map(int);
   const value: Settings = {
     enabled: s.enabled, cashbackBps: Math.round(Number(f.cashback.replace(',', '.')) * 100), maxSpendBps: Math.round(Number(f.maxSpend.replace(',', '.')) * 100),
     checkin, referrerReward: int(f.referrer), inviteeReward: int(f.invitee), referralMinOrder: Math.round(Number(f.minOrder.replace(',', '.')) * 100),
-    reviewReward: int(f.review), expireDays: int(f.expire),
+    reviewReward: int(f.review), expireDays: int(f.expire), leaderPrizes: leaders,
   };
-  const ok = checkin.length === 7 && checkin.every((n) => !isNaN(n)) && Object.values(value).every((v) => typeof v !== 'number' || (isFinite(v) && v >= 0));
+  const ok = checkin.length === 7 && checkin.every((n) => !isNaN(n)) && leaders.length === 3 && leaders.every((n) => !isNaN(n)) && Object.values(value).every((v) => typeof v !== 'number' || (isFinite(v) && v >= 0));
   return <>
     <Group><Row title="Танга включены" sub="Выключите — кешбэк и вход не начисляются, скидка недоступна" trailing={<Switch checked={s.enabled} label="Танга" onChange={(v) => setS({ ...s, enabled: v })} />} /></Group>
     <Card>
@@ -93,6 +94,7 @@ function SettingsForm({ initial, saved }: { initial: Settings; saved(): void }) 
       <Field label="Первый заказ друга от, TJS" inputMode="decimal" value={f.minOrder} onChange={set('minOrder')} />
       <Field label="За отзыв, танга" inputMode="numeric" value={f.review} onChange={set('review')} />
       <Field label="Сгорают через, дней без движения" inputMode="numeric" value={f.expire} onChange={set('expire')} />
+      <Field label="Призы таблицы лидеров (1, 2, 3 место), танга" value={f.leaders} onChange={set('leaders')} hint="За приглашения месяца, выплата 1-го числа автоматически" error={leaders.length !== 3 && 'Нужно 3 числа'} />
     </Card>
     <Button disabled={!ok} onClick={async () => { try { await api('/admin/coins/settings', { method: 'PUT', body: value }); toast('Сохранено'); saved(); } catch (error) { toast(errorText(t, error), 'error'); } }}>Сохранить правила</Button>
   </>;

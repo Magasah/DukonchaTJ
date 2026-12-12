@@ -8,6 +8,7 @@ import { safe, type Notifier } from './notify.ts';
 import { balance, requestLoginCode, reviewTopup, setOrderStatus, AppError } from './store.ts';
 import { adminReply, userMessage } from './features.ts';
 import { setReferrer } from './coins.ts';
+import { sendBackup } from './jobs.ts';
 import { randomUUID } from 'node:crypto';
 import { upsertUser } from './store.ts';
 import { getApp } from './features.ts';
@@ -321,6 +322,15 @@ export function createBot(db: Db, config: Config): BotHandle {
     async dailyReport(text) {
       await Promise.all(admins.map((chat) => bot.api.sendMessage(chat, text, { parse_mode: 'HTML', reply_markup: appButton('Админка', 'admin') }).catch(() => {})));
     },
+    async leaderPrizes(winners, month) {
+      for (const w of winners) await tellUser(w.user_id, (l) => bt(l, 'leaderWon', { place: w.place, coins: w.coins, month }), 'leaders');
+      const text = `🏆 <b>Таблица лидеров ${month}</b> — призы выплачены:\n` + winners.map((w) => `${w.place}. ${esc(w.name)} — ${w.coins} танга`).join('\n');
+      await Promise.all(admins.map((chat) => bot.api.sendMessage(chat, text, { parse_mode: 'HTML' }).catch(() => {})));
+    },
+    async backup(file, name, caption) {
+      // protect_content: файл нельзя переслать из чата с ботом
+      await Promise.all(admins.map((chat) => bot.api.sendDocument(chat, new InputFile(file, name), { caption, parse_mode: 'HTML', protect_content: true }).catch((e) => console.error('backup send', e.message))));
+    },
   };
 
   /* ---------- антиспам: не больше 20 действий в минуту от одного человека (админов не ограничиваем) ---------- */
@@ -479,6 +489,15 @@ export function createBot(db: Db, config: Config): BotHandle {
   bot.command('admin', async (ctx) => {
     if (!isAdmin(ctx)) return;
     await ctx.reply('Панель управления', { reply_markup: appButton('⚙️ Админка', 'admin') });
+  });
+  // /backup — бэкап базы прямо сейчас (только админ). Не чаще раза в 10 минут.
+  let lastManualBackup = 0;
+  bot.command('backup', async (ctx) => {
+    if (!isAdmin(ctx)) return;
+    if (Date.now() - lastManualBackup < 600_000) { await ctx.reply('Бэкап уже делали меньше 10 минут назад.'); return; }
+    lastManualBackup = Date.now();
+    await ctx.reply('⏳ Собираю бэкап…');
+    try { await sendBackup(db, alerts); } catch (error) { await ctx.reply('❌ Не получилось: ' + (error as Error).message); }
   });
 
   // Админ ответил реплаем на уведомление поддержки → сообщение уходит пользователю в чат.

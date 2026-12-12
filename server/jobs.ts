@@ -6,7 +6,8 @@
  *  - данные входа (пароли, коды) у заказов старше 48 часов стираются.
  * Каждая задача обёрнута отдельно: сбой одной не останавливает остальные.
  */
-import { expireCoins } from './coins.ts';
+import { expireCoins, monthStart, payLeaderPrizes } from './coins.ts';
+import { createBackup } from './backup.ts';
 import type { Db } from './db.ts';
 import { tjs } from './money.ts';
 import { wipeOldLogins } from './store.ts';
@@ -15,6 +16,8 @@ export type AdminAlerts = {
   remindTopup(topupId: string, minutes: number): Promise<void>;
   remindOrder(orderId: number, minutes: number): Promise<void>;
   dailyReport(text: string): Promise<void>;
+  backup(file: Buffer, name: string, caption: string): Promise<void>;
+  leaderPrizes(winners: { user_id: string; place: number; coins: number; name: string }[], month: string): Promise<void>;
 };
 
 const DUSHANBE_OFFSET_MIN = 5 * 60;   // UTC+5, без перехода на летнее время
@@ -87,8 +90,33 @@ export function startJobs(db: Db, alerts: AdminAlerts | null, log: (m: string) =
       if (rowCount) await alerts.dailyReport(await dailyReportText(db, today));
     });
   };
-  const timer = setInterval(() => void tick(), 60_000);
+  // Ночной бэкап в 04:00 по Душанбе: один раз в сутки, даже при перезапусках.
+  const nightly = async () => {
+    if (!alerts || dushanbeHour() !== 4) return;
+    const today = dushanbeDate();
+    const { rowCount } = await db.query(
+      `INSERT INTO settings (key, value) VALUES ('backup_last', $1::jsonb)
+       ON CONFLICT (key) DO UPDATE SET value=$1::jsonb, updated_at=now() WHERE settings.value <> $1::jsonb`, [JSON.stringify(today)]);
+    if (rowCount) await sendBackup(db, alerts);
+  };
+  // 1-го числа в 10:00 по Душанбе — призы таблицы лидеров за прошлый месяц.
+  const monthly = async () => {
+    if (!alerts || new Date(Date.now() + 5 * 3600_000).getUTCDate() !== 1 || dushanbeHour() < 10) return;
+    const winners = await payLeaderPrizes(db);
+    if (winners.length) await alerts.leaderPrizes(winners, monthStart(-1).key);
+  };
+  const tick2 = async () => { await tick(); await run('backup', nightly); await run('leaders', monthly); };
+  const timer = setInterval(() => void tick2(), 60_000);
   timer.unref();
-  setTimeout(() => void tick(), 10_000).unref();
+  setTimeout(() => void tick2(), 10_000).unref();
   return () => clearInterval(timer);
+}
+
+/** Сделать бэкап и отправить админам. Telegram принимает файлы ботов до 50 МБ. */
+export async function sendBackup(db: Db, alerts: AdminAlerts) {
+  const b = await createBackup(db);
+  const mb = (b.size / 1048576).toFixed(2);
+  if (b.size > 49 * 1048576) throw new Error(`бэкап ${mb} МБ больше лимита Telegram — нужен другой способ хранения`);
+  await alerts.backup(b.file, b.name, `🗄 <b>Бэкап базы</b> · ${mb} МБ · строк: ${b.rows}\nЗашифрован ключом SESSION_SECRET. Сохраните файл; восстановление — deploy/BACKUP.md.`);
+  return b;
 }

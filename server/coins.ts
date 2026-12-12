@@ -26,10 +26,11 @@ export type CoinSettings = {
   referralMinOrder: number;  // минимальная сумма первого заказа друга, дирамы
   reviewReward: number;      // за отзыв о выполненном заказе
   expireDays: number;        // танга сгорают после стольких дней без начислений и трат
+  leaderPrizes: number[];    // приз танга за 1–3 место в таблице приглашений месяца (выплата 1-го числа)
 };
 export const defaultCoins: CoinSettings = {
   enabled: true, cashbackBps: 200, maxSpendBps: 3000, checkin: [2, 2, 3, 3, 4, 5, 30],
-  referrerReward: 300, inviteeReward: 100, referralMinOrder: 1000, reviewReward: 20, expireDays: 180,
+  referrerReward: 300, inviteeReward: 100, referralMinOrder: 1000, reviewReward: 20, expireDays: 180, leaderPrizes: [1000, 500, 250],
 };
 const int = (v: unknown, min: number, max: number) => Number.isSafeInteger(v) && (v as number) >= min && (v as number) <= max;
 
@@ -41,12 +42,14 @@ export async function saveCoinSettings(db: Db, v: Record<string, unknown>): Prom
   const ok = typeof v.enabled === 'boolean' && int(v.cashbackBps, 0, 2000) && int(v.maxSpendBps, 0, 9000)
     && Array.isArray(v.checkin) && v.checkin.length === 7 && v.checkin.every((n) => int(n, 0, 10_000))
     && int(v.referrerReward, 0, 100_000) && int(v.inviteeReward, 0, 100_000) && int(v.referralMinOrder, 0, 10_000_000)
-    && int(v.reviewReward, 0, 10_000) && int(v.expireDays, 30, 3650);
+    && int(v.reviewReward, 0, 10_000) && int(v.expireDays, 30, 3650)
+    && (v.leaderPrizes === undefined || (Array.isArray(v.leaderPrizes) && v.leaderPrizes.length === 3 && v.leaderPrizes.every((n) => int(n, 0, 1_000_000))));
   if (!ok) throw new AppError(400, 'coin_settings');
   const value: CoinSettings = {
     enabled: v.enabled as boolean, cashbackBps: v.cashbackBps as number, maxSpendBps: v.maxSpendBps as number, checkin: v.checkin as number[],
     referrerReward: v.referrerReward as number, inviteeReward: v.inviteeReward as number, referralMinOrder: v.referralMinOrder as number,
     reviewReward: v.reviewReward as number, expireDays: v.expireDays as number,
+    leaderPrizes: (v.leaderPrizes as number[] | undefined) ?? defaultCoins.leaderPrizes,
   };
   await db.query(`INSERT INTO settings (key, value) VALUES ('coins', $1) ON CONFLICT (key) DO UPDATE SET value=$1, updated_at=now()`, [JSON.stringify(value)]);
   return value;
@@ -362,4 +365,50 @@ export async function cancelGiveaway(db: Db, id: number) {
 }
 export async function adminGiveaways(db: Db) {
   return (await db.query(`SELECT ${giveawayFields} FROM giveaways g ORDER BY id DESC LIMIT 100`)).rows;
+}
+
+/* ---------- таблица лидеров ---------- */
+/** Начало месяца по Душанбе (UTC+5) для даты; offset -1 — прошлый месяц. */
+export function monthStart(offset = 0, now = Date.now()) {
+  const d = new Date(now + 5 * 3600_000);
+  const m = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + offset, 1));
+  return { key: m.toISOString().slice(0, 7), from: new Date(m.getTime() - 5 * 3600_000).toISOString(), to: new Date(Date.UTC(m.getUTCFullYear(), m.getUTCMonth() + 1, 1) - 5 * 3600_000).toISOString() };
+}
+const EARN = "('cashback','checkin','referral','invite_bonus','task','review')";
+async function board(db: Db | Tx, kind: 'referrals' | 'coins', from: string, to: string, userId?: string) {
+  const score = kind === 'referrals' ? "COUNT(*) FILTER (WHERE l.kind='referral')" : `SUM(l.amount) FILTER (WHERE l.kind IN ${EARN})`;
+  const { rows } = await db.query(
+    `WITH s AS (
+       SELECT l.user_id, ${score}::int AS score, MIN(l.created_at) AS first FROM coin_ledger l
+       WHERE l.created_at >= $1 AND l.created_at < $2 GROUP BY l.user_id),
+     r AS (SELECT user_id, score, RANK() OVER (ORDER BY score DESC, first ASC) AS place FROM s WHERE score > 0)
+     SELECT r.place::int, r.score, r.user_id::text, ${publicName} AS name FROM r JOIN users u ON u.id=r.user_id
+     WHERE r.place <= 10 OR r.user_id::text = $3 ORDER BY r.place`, [from, to, userId ?? '']);
+  return rows as { place: number; score: number; user_id: string; name: string }[];
+}
+export async function leaderboard(db: Db, userId: string) {
+  const m = monthStart();
+  const s = await getCoinSettings(db);
+  const shape = (list: Awaited<ReturnType<typeof board>>) => ({
+    top: list.filter((x) => x.place <= 10).map((x) => ({ place: x.place, name: x.name, score: x.score, me: x.user_id === userId })),
+    me: list.find((x) => x.user_id === userId) ? { place: list.find((x) => x.user_id === userId)!.place, score: list.find((x) => x.user_id === userId)!.score } : null,
+  });
+  const [refs, coins] = await Promise.all([board(db, 'referrals', m.from, m.to, userId), board(db, 'coins', m.from, m.to, userId)]);
+  return { month: m.key, endsAt: m.to, prizes: s.enabled ? s.leaderPrizes : [0, 0, 0], referrals: shape(refs), coins: shape(coins) };
+}
+/** 1-го числа: призы танга за 1–3 место по приглашениям прошлого месяца. Повторный вызов ничего не начислит (уникальный ref). */
+export async function payLeaderPrizes(db: Db) {
+  const s = await getCoinSettings(db);
+  if (!s.enabled) return [];
+  const m = monthStart(-1);
+  const top = (await board(db, 'referrals', m.from, m.to)).filter((x) => x.place <= 3);
+  const paid: { user_id: string; place: number; coins: number; name: string }[] = [];
+  for (const w of top) {
+    const coins = s.leaderPrizes[w.place - 1] ?? 0;
+    if (coins <= 0) continue;
+    const r = await db.query("INSERT INTO coin_ledger (user_id, amount, kind, ref, note) VALUES ($1,$2,'prize',$3,$4) ON CONFLICT DO NOTHING",
+      [w.user_id, coins, `lb:${m.key}:${w.place}`, `Таблица лидеров ${m.key}: ${w.place} место`]);
+    if (r.rowCount) paid.push({ user_id: w.user_id, place: w.place, coins, name: w.name });
+  }
+  return paid;
 }

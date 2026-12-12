@@ -51,7 +51,7 @@ test('черновик пополнения закрывается через 12
   assert.equal((await u(`/topups/${t.id}/receipt`, 'POST', await uniqueReceipt(), 'image/png')).status, 200);
 
   const calls: string[] = [];
-  const alerts = { remindTopup: async (id: string, m: number) => { calls.push(`t:${id === t.id}:${m}`); }, remindOrder: async () => {}, dailyReport: async () => {} };
+  const alerts = { remindTopup: async (id: string, m: number) => { calls.push(`t:${id === t.id}:${m}`); }, remindOrder: async () => {}, dailyReport: async () => {}, backup: async () => {}, leaderPrizes: async () => {} };
   await remind(h.db, alerts);
   assert.deepEqual(calls, [], 'свежий чек — не напоминаем');
   await h.db.query("UPDATE topups SET submitted_at = now() - interval '20 minutes' WHERE id=$1", [t.id]);
@@ -72,4 +72,41 @@ test('отчёт за день и health-check', async () => {
   const res = await fetch(h.base.replace('/api', '') + '/healthz');
   assert.equal(res.status, 200);
   assert.deepEqual(await res.json(), { ok: true });
+});
+
+test('бэкап: шифруется, без ключа не открыть, восстанавливается в чистую базу с теми же балансами', async () => {
+  const { createBackup, readBackup, restoreBackup } = await import('../server/backup.ts');
+  const { initSecretBox } = await import('../server/secretbox.ts');
+  const pgmod = (await import('pg')).default;
+  const { migrate } = await import('../server/db.ts');
+  const b = await createBackup(h.db);
+  assert.ok(b.rows > 0 && b.name.endsWith('.dkb'));
+  assert.ok(!b.file.toString('latin1').includes('users'), 'файл зашифрован');
+  const before = (await h.db.query('SELECT (SELECT COALESCE(SUM(amount),0) FROM ledger)::text AS money, (SELECT COUNT(*) FROM users)::int AS users, (SELECT COUNT(*) FROM orders)::int AS orders')).rows[0];
+  // чужой ключ — не открыть
+  initSecretBox('другой-секрет-другой-секрет-другой-секрет');
+  assert.throws(() => readBackup(b.file));
+  initSecretBox('x'.repeat(40));
+  const data = readBackup(b.file);
+  const admin = new pgmod.Pool({ connectionString: (process.env.TEST_DATABASE_URL ?? 'postgres://postgres@127.0.0.1:5432/x').replace(/\/[^/]*$/, '/postgres') });
+  await admin.query('DROP DATABASE IF EXISTS dukoncha_restore_test');
+  await admin.query('CREATE DATABASE dukoncha_restore_test');
+  const fresh = new pgmod.Pool({ connectionString: (process.env.TEST_DATABASE_URL ?? 'postgres://postgres@127.0.0.1:5432/x').replace(/\/[^/]*$/, '/dukoncha_restore_test') });
+  try {
+    await migrate(fresh);
+    await restoreBackup(fresh, data);
+    const after = (await fresh.query('SELECT (SELECT COALESCE(SUM(amount),0) FROM ledger)::text AS money, (SELECT COUNT(*) FROM users)::int AS users, (SELECT COUNT(*) FROM orders)::int AS orders')).rows[0];
+    assert.deepEqual(after, before);
+    await fresh.query("INSERT INTO ledger (user_id, amount, kind, note) VALUES (99999001, 100, 'adjust', 'тест')").catch(async () => {
+      await fresh.query("INSERT INTO users (id, first_name) VALUES (99999001, 'x')");
+      await fresh.query("INSERT INTO ledger (user_id, amount, kind, note) VALUES (99999001, 100, 'adjust', 'тест')");
+    });
+    await assert.rejects(fresh.query('UPDATE ledger SET amount = 1'), /append-only/, 'защита журнала снова работает');
+    const id = (await fresh.query("INSERT INTO coin_tasks (channel, title, reward) VALUES ('TestChan', 't', 1) RETURNING id")).rows[0].id;
+    assert.ok(id > 1, 'счётчики id продолжают после восстановленных');
+  } finally {
+    await fresh.end();
+    await admin.query('DROP DATABASE IF EXISTS dukoncha_restore_test');
+    await admin.end();
+  }
 });

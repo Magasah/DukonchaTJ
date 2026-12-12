@@ -29,17 +29,45 @@ export function Chats() {
   </Group>;
 }
 
-const templates = [
-  'Салом! Проверяем, ответим в течение 5–10 минут.',
-  'Деньги зачислены, проверьте баланс 🙌',
-  'Заказ выполнен. Проверьте, пожалуйста, и напишите, если что-то не так.',
-  'Пришлите, пожалуйста, скриншот перевода с датой и суммой.',
-];
+type QuickReply = { title: string; ru: string; tj: string; en: string };
+/** Текст шаблона на языке покупателя, {name} → имя. */
+const quickText = (q: QuickReply, lang: string, name: string) => ((lang === 'tj' && q.tj) || (lang === 'en' && q.en) || q.ru).replace(/\{name\}/g, name || '');
+
+/** Редактор быстрых ответов: название-кнопка и текст на трёх языках. */
+function QuickRepliesEditor({ list, onClose, saved }: { list: QuickReply[]; onClose(): void; saved(list: QuickReply[]): void }) {
+  const { t, toast } = useApp();
+  const [items, setItems] = useState(list);
+  const [edit, setEdit] = useState<number | null>(null);
+  const cur = edit === null ? null : items[edit];
+  const patch = (k: keyof QuickReply) => (v: string) => setItems(items.map((x, i) => (i === edit ? { ...x, [k]: v } : x)));
+  async function save() {
+    try { saved(await api<QuickReply[]>('/admin/quick-replies', { method: 'PUT', body: { list: items } })); toast('Сохранено'); }
+    catch (error) { toast(errorText(t, error), 'error'); }
+  }
+  if (cur) return <Sheet title="Шаблон" onClose={() => setEdit(null)}>
+    <Card>
+      <Field label="Кнопка" value={cur.title} onChange={patch('title')} placeholder="Деньги зачислены" />
+      <label className="field"><span className="field-label"><span className="t-caps">Текст (рус)</span></span><textarea className="textarea" rows={3} value={cur.ru} onChange={(e) => patch('ru')(e.target.value)} /></label>
+      <label className="field"><span className="field-label"><span className="t-caps">Текст (тоҷ)</span></span><textarea className="textarea" rows={3} value={cur.tj} onChange={(e) => patch('tj')(e.target.value)} /></label>
+      <label className="field"><span className="field-label"><span className="t-caps">Текст (eng)</span></span><textarea className="textarea" rows={3} value={cur.en} onChange={(e) => patch('en')(e.target.value)} /></label>
+      <span className="t-foot">{'{name}'} заменится на имя покупателя. Покупателю уйдёт текст на его языке.</span>
+    </Card>
+    <Button onClick={() => setEdit(null)}>Готово</Button>
+    <Button variant="danger" onClick={() => { setItems(items.filter((_, i) => i !== edit)); setEdit(null); }}>Удалить шаблон</Button>
+  </Sheet>;
+  return <Sheet title="Быстрые ответы" onClose={onClose}>
+    <Group>{items.map((x, i) => <Row key={i} onClick={() => setEdit(i)} title={x.title} sub={x.ru.slice(0, 80)} />)}</Group>
+    <Button variant="secondary" disabled={items.length >= 30} onClick={() => { setItems([...items, { title: 'Новый', ru: '', tj: '', en: '' }]); setEdit(items.length); }}>Добавить шаблон</Button>
+    <Button disabled={items.some((x) => !x.title.trim() || !x.ru.trim())} onClick={save}>Сохранить</Button>
+  </Sheet>;
+}
 
 export function Chat({ id }: { id: number }) {
   const { toast, t } = useApp();
   const data = useQuery<AdminTicket>('/admin/support/' + id, { poll: 6000 });
   const [text, setText] = useState('');
+  const replies = useQuery<QuickReply[]>('/admin/quick-replies');
+  const [editing, setEditing] = useState(false);
   const end = useRef<HTMLDivElement>(null);
   useEffect(() => { end.current?.scrollIntoView({ block: 'end' }); }, [data.data?.messages.length]);
   if (data.error && !data.data) return <ErrorState error={data.error} retry={data.reload} />;
@@ -62,7 +90,12 @@ export function Chat({ id }: { id: number }) {
       <div ref={end} />
     </div>
     {c.status === 'open' ? <>
-      <div className="quick">{templates.map((tpl) => <button key={tpl} type="button" className="chip" onClick={() => setText(tpl)}>{tpl.slice(0, 28)}…</button>)}</div>
+      {/* Быстрые ответы: нажал — текст на языке покупателя в поле, можно поправить и отправить */}
+      <div className="quick">
+        {(replies.data ?? []).map((q, i) => <button key={i} type="button" className="chip" onClick={() => setText(quickText(q, c.lang, c.first_name))}>{q.title}</button>)}
+        <button type="button" className="chip" aria-label="Изменить шаблоны" onClick={() => setEditing(true)}><Icon name="pencil" size={16} /></button>
+      </div>
+      {editing && replies.data && <QuickRepliesEditor list={replies.data} onClose={() => setEditing(false)} saved={(list) => { replies.set(list); setEditing(false); }} />}
       <div className="composer">
         <textarea rows={2} value={text} placeholder="Ответ покупателю…" onChange={(e) => setText(e.target.value)} />
         <button type="button" className="send-btn" aria-label="Отправить" disabled={!text.trim()} onClick={() => void send()}><Icon name="send" /></button>

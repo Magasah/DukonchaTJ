@@ -587,3 +587,10 @@ button.row:active, a.row:active { background: var(--fill); }
 /* Аватарка-плитка в списке пользователей (админ) */
 .avatar-tile { border-radius: 50%; }
 .avatar-tile img, .avatar img { object-fit: cover; }
+
+/* Многострочное поле (шаблоны ответов) */
+.textarea { width: 100%; border-radius: 18px; background: var(--fill); padding: var(--s3) var(--s4); font: 400 15px/20px var(--font); color: var(--text); resize: vertical; min-height: 72px; }
+
+/* Место в таблице лидеров */
+.place { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; background: var(--fill); font: 700 14px/1 var(--font); font-variant-numeric: tabular-nums; flex: none; }
+.place.top { background: var(--coin-soft); font-size: 18px; }

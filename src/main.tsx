@@ -29,6 +29,7 @@ const TopUp = lazy(() => screens.wallet().then((m) => ({ default: m.TopUp })));
 const Profile = lazy(() => screens.profile().then((m) => ({ default: m.Profile })));
 const Support = lazy(() => screens.support().then((m) => ({ default: m.Support })));
 const CoinsScreen = lazy(() => screens.coins().then((m) => ({ default: m.CoinsScreen })));
+const LeadersScreen = lazy(() => screens.coins().then((m) => ({ default: m.LeadersScreen })));
 const GiveawaysScreen = lazy(() => screens.coins().then((m) => ({ default: m.GiveawaysScreen })));
 const GiveawayScreen = lazy(() => screens.coins().then((m) => ({ default: m.GiveawayScreen })));
 const prefetch = () => Object.values(screens).forEach((load) => void load().catch(() => {}));
@@ -101,7 +102,7 @@ function App() {
   // Нативная кнопка «Назад» Telegram на внутренних экранах.
   const [first = '', second] = route.parts;
   const isTab = tabs.has(first) && !second;
-  const backTo = first === 'order' ? 'orders' : first === 'wallet' ? 'wallet' : first === 'giveaway' ? 'giveaways' : first === 'giveaways' ? 'coins'
+  const backTo = first === 'order' ? 'orders' : first === 'wallet' ? 'wallet' : first === 'giveaway' ? 'giveaways' : first === 'giveaways' || first === 'leaders' ? 'coins'
     : first === 'admin' ? (!second ? 'profile' : second === 'chat' ? 'admin/chats' : second === 'user' ? 'admin/users' : second === 'category' ? 'admin/catalog'
       : second === 'product' ? 'admin/category/' + (route.params.get('cat') ?? '') : 'admin') : first === 'p' ? '' : '';
   useEffect(() => {
@@ -163,6 +164,7 @@ function App() {
     case 'reviews': screen = <ReviewsScreen />; break;
     case 'coins': screen = <CoinsScreen />; break;
     case 'giveaways': screen = <GiveawaysScreen />; break;
+    case 'leaders': screen = <LeadersScreen />; break;
     case 'giveaway': screen = <GiveawayScreen key={second} id={Number(second) || 0} />; break;
     case 'c': screen = <CategoryScreen key={second} id={second ?? ''} />; break;
     case 'p': screen = <ProductScreen key={second} id={Number(second) || 0} />; break;

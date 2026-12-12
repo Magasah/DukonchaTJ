@@ -261,3 +261,28 @@ export async function moderateReview(db: Db, id: number, b: Record<string, unkno
   if (!rowCount) throw new AppError(404, 'missing');
   return adminReviews(db);
 }
+
+/* ---------- быстрые ответы поддержки ---------- */
+export type QuickReply = { title: string; ru: string; tj: string; en: string };
+export const defaultQuickReplies: QuickReply[] = [
+  { title: 'Проверяем', ru: 'Салом, {name}! Проверяем, ответим в течение 5–10 минут.', tj: 'Салом, {name}! Месанҷем, дар давоми 5–10 дақиқа ҷавоб медиҳем.', en: 'Hi {name}! We are checking, we will reply within 5–10 minutes.' },
+  { title: 'Деньги зачислены', ru: 'Деньги зачислены, проверьте баланс 🙌', tj: 'Пул ворид шуд, бақияро санҷед 🙌', en: 'The money has been credited, check your balance 🙌' },
+  { title: 'Заказ выполнен', ru: 'Заказ выполнен ✅ Проверьте, пожалуйста, и напишите, если что-то не так.', tj: 'Фармоиш иҷро шуд ✅ Лутфан санҷед ва агар чизе нодуруст бошад, нависед.', en: 'Your order is done ✅ Please check and let us know if anything is wrong.' },
+  { title: 'Нужен скрин перевода', ru: 'Пришлите, пожалуйста, скриншот перевода, где видны дата, сумма и получатель.', tj: 'Лутфан скриншоти интиқолро фиристед, ки сана, маблағ ва гиранда намоён бошанд.', en: 'Please send a screenshot of the transfer showing the date, amount and recipient.' },
+  { title: 'Чек не найден', ru: 'Перевод с таким чеком мы не нашли. Проверьте, что отправили на реквизиты из приложения, и пришлите выписку из банка.', tj: 'Интиқол бо ин расид ёфт нашуд. Санҷед, ки ба реквизитҳои барнома фиристодед, ва хулосаи бонкро фиристед.', en: 'We could not find a transfer matching this receipt. Check that you paid to the details shown in the app and send a bank statement.' },
+  { title: 'Неверный ник/ID', ru: 'Похоже, получатель указан неверно. Проверьте @username или ID и оформите заказ заново — деньги уже вернулись на баланс.', tj: 'Ба назар мерасад, гиранда нодуруст аст. @username ё ID-ро санҷед ва фармоишро аз нав диҳед — пул ба бақия баргашт.', en: 'It looks like the recipient is wrong. Check the @username or ID and place the order again — the money is back on your balance.' },
+  { title: 'Нужен код входа', ru: 'Мы запросили код входа — он пришёл вам в приложение. Откройте заказ и введите код.', tj: 'Мо коди вурудро пурсидем — он ба барнома омад. Фармоишро кушоед ва кодро ворид кунед.', en: 'We requested a login code — open your order in the app and enter the code.' },
+  { title: 'Спасибо', ru: 'Спасибо, что выбрали Дӯконча! Будем рады отзыву ⭐️', tj: 'Ташаккур, ки Дӯкончаро интихоб кардед! Аз фикри шумо шод мешавем ⭐️', en: 'Thank you for choosing Dukoncha! We would love a review ⭐️' },
+];
+export async function getQuickReplies(db: Db): Promise<QuickReply[]> {
+  const row = (await db.query("SELECT value FROM settings WHERE key='quick_replies'")).rows[0];
+  return Array.isArray(row?.value) ? row.value : defaultQuickReplies;
+}
+export async function saveQuickReplies(db: Db, list: unknown): Promise<QuickReply[]> {
+  const str = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+  if (!Array.isArray(list) || list.length > 30) throw new AppError(400, 'quick_replies');
+  const clean = list.map((x) => ({ title: str(x?.title, 40), ru: str(x?.ru, 1000), tj: str(x?.tj, 1000), en: str(x?.en, 1000) }));
+  if (clean.some((x) => !x.title || !x.ru)) throw new AppError(400, 'quick_replies');
+  await db.query(`INSERT INTO settings (key, value) VALUES ('quick_replies', $1) ON CONFLICT (key) DO UPDATE SET value=$1, updated_at=now()`, [JSON.stringify(clean)]);
+  return clean;
+}
