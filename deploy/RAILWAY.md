@@ -36,7 +36,7 @@ Railway сам собирает проект из GitHub, даёт HTTPS-адр�
 
 ## Шаг 6. Сборка и запуск
 Сервис → **Settings**:
-- **Build** → Custom Build Command: `npm ci --include=dev && npm run build`
+- **Build** → Custom Build Command: **оставьте пустым** (Railway сам выполнит `npm run build`) или впишите `npm run build`. Не добавляйте `npm ci` — Railway уже ставит пакеты сам.
 - **Deploy** → Custom Start Command: `node server/index.ts`
 - **Deploy** → Healthcheck Path: `/healthz`
 - **Restart Policy**: On Failure
