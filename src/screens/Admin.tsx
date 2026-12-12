@@ -5,9 +5,11 @@ import { useQuery } from '../lib/hooks';
 import { Badge, Button, Card, Empty, ErrorState, Field, Group, Icon, Row, Screen, Segmented, Sheet, Skeleton, Status, Tile, errorText, useApp } from '../ui';
 import { AppSettingsForm, BannersAdmin, Chat, Chats, ReviewsAdmin, UserProfile, Users } from './AdminMore';
 import { AdminCatalogHome, AdminCategory, AdminProduct } from './AdminCatalog';
+import { SecurityAdmin, TwoFactorGate } from './AdminSecurity';
 import { kindTile, type Order } from './Orders';
 
-type AdminTopup = { id: string; amount: number; fee: number; pay_amount: number; method_name: string; status: string; reason: string; submitted_at: string; created_at: string; user_id: string; username: string; first_name: string };
+type AdminTopup = { id: string; amount: number; fee: number; pay_amount: number; method_name: string; status: string; reason: string; submitted_at: string; created_at: string; user_id: string; username: string; first_name: string;
+  receipt_similar?: string | null; receipt_distance?: number | null; similar_status?: string; similar_other_user?: boolean };
 type AdminOrder = Order & { cost: number; profit: number; user_id: string; username: string; first_name: string; delivery_mode?: string | null; input_label?: string | null };
 export type Stats = { users: number; users_day: number; revenue: number; profit: number; balances: number; revenue_day: number; pending_topups: number; open_orders: number; unread_chats: number };
 type Overview = { topups: AdminTopup[]; orders: AdminOrder[]; stats: Stats };
@@ -17,13 +19,18 @@ const cancelReasons = ['Временно нет в наличии', 'Невер�
 const titles: Record<string, string> = {
   receipts: 'Чеки', orders: 'Заказы', chats: 'Чаты поддержки', chat: 'Чат', users: 'Пользователи', user: 'Профиль',
   banners: 'Баннеры и реклама', prices: 'Цены', methods: 'Реквизиты', settings: 'Оформление и режимы',
-  catalog: 'Товары и категории', category: 'Категория', product: 'Товар', reviews: 'Отзывы',
+  catalog: 'Товары и категории', category: 'Категория', product: 'Товар', reviews: 'Отзывы', security: 'Безопасность',
 };
 
 /** Маршруты: admin, admin/receipts, admin/chat/12, admin/user/123… */
 export function Admin({ section, id, query }: { section: string; id: string; query: URLSearchParams }) {
-  const { t, me } = useApp();
+  const { me } = useApp();
   if (!me.isAdmin) return <Screen back=""><Empty icon="shield" title="403" /></Screen>;
+  return <TwoFactorGate><AdminScreens section={section} id={id} query={query} /></TwoFactorGate>;
+}
+
+function AdminScreens({ section, id, query }: { section: string; id: string; query: URLSearchParams }) {
+  const { t } = useApp();
   if (!section) return <Screen title={t.admin} back="profile" tabs={false}><AdminHome /></Screen>;
   const back = section === 'chat' ? 'admin/chats' : section === 'user' ? 'admin/users' : section === 'category' ? 'admin/catalog' : section === 'product' ? 'admin/category/' + (query.get('cat') ?? '') : 'admin';
   return <Screen title={titles[section] ?? t.admin} back={back} tabs={false}>
@@ -32,7 +39,7 @@ export function Admin({ section, id, query }: { section: string; id: string; que
       : section === 'chats' ? <Chats /> : section === 'chat' ? <Chat id={Number(id)} />
       : section === 'users' ? <Users /> : section === 'user' ? <UserProfile id={id} />
       : section === 'banners' ? <BannersAdmin /> : section === 'settings' ? <AppSettingsForm />
-      : section === 'reviews' ? <ReviewsAdmin />
+      : section === 'reviews' ? <ReviewsAdmin /> : section === 'security' ? <SecurityAdmin />
       : section === 'catalog' ? <AdminCatalogHome /> : section === 'category' ? <AdminCategory id={id} /> : section === 'product' ? <AdminProduct id={id} categoryId={query.get('cat') ?? ''} />
       : <Empty icon="alert" title="404" />}
   </Screen>;
@@ -63,6 +70,7 @@ function AdminHome() {
       <Row href="#/admin/prices" icon={<Tile icon="tag" tone="green" />} title="Цены и комиссии" />
       <Row href="#/admin/methods" icon={<Tile icon="bank" tone="gray" />} title="Реквизиты и банки" />
       <Row href="#/admin/settings" icon={<Tile icon="sparkles" tone="indigo" />} title="Оформление и режимы" sub="Сезонный стиль, обслуживание" />
+      <Row href="#/admin/security" icon={<Tile icon="shield" tone="green" />} title="Безопасность" sub="2FA, журнал действий" />
     </Group>
   </>;
 }
@@ -97,6 +105,7 @@ function Queue({ tab }: { tab: 'receipts' | 'orders' }) {
         <Row icon={<Tile icon="receipt" tone={x.status === 'pending' ? 'orange' : 'gray'} />} title={<>{tjs(x.pay_amount)} · {x.method_name}</>}
           sub={<><a href={'#/admin/user/' + x.user_id}>{who(x)}</a> · {date(x.submitted_at ?? x.created_at, lang)}{x.fee ? ` · на баланс ${tjs(x.amount)}` : ''}{x.reason ? ' · ' + x.reason : ''}</>}
           trailing={<Status status={x.status} />} />
+        {x.receipt_similar && <div className="row-warning t-foot">⚠️ Похоже на повторный чек ({Math.round((1 - (x.receipt_distance ?? 0) / 1024) * 100)}%): заявка {x.receipt_similar.slice(0, 8)} — {x.similar_status === 'approved' ? 'уже зачислена' : x.similar_status === 'pending' ? 'ждёт проверки' : 'отклонена'}{x.similar_other_user ? ', другой покупатель' : ''}. Сверьте время и номер операции в банке.</div>}
         <div className="row-actions">
           <Button small variant="secondary" icon={<Icon name="image" />} onClick={() => show(x.id)}>Чек</Button>
           {x.status === 'pending' && <>

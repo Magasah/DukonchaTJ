@@ -36,9 +36,15 @@ async function authenticate(force = false): Promise<string> {
   return authPromise;
 }
 
+/** Подтверждение 2FA админа: живёт 12 часов, хранится только до закрытия Mini App (sessionStorage). */
+const PROOF_KEY = 'dk-admin-proof';
+export function setAdminProof(value: string | null) { try { value ? sessionStorage.setItem(PROOF_KEY, value) : sessionStorage.removeItem(PROOF_KEY); } catch { /* ignore */ } }
+function adminProof(): string | null { try { return sessionStorage.getItem(PROOF_KEY); } catch { return null; } }
+
 export async function api<T>(path: string, init: { method?: string; body?: unknown; raw?: Blob } = {}, retried = false): Promise<T> {
   const session = await authenticate();
   const headers: Record<string, string> = { authorization: 'Bearer ' + session };
+  if (path.startsWith('/admin')) { const proof = adminProof(); if (proof) headers['x-admin-proof'] = proof; }
   let body: BodyInit | undefined;
   if (init.raw) { headers['content-type'] = init.raw.type || 'image/jpeg'; body = init.raw; }
   else if (init.body !== undefined) { headers['content-type'] = 'application/json'; body = JSON.stringify(init.body); }
@@ -61,7 +67,8 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
 /** Картинка чека с авторизацией → objectURL. */
 export async function imageUrl(path: string): Promise<string> {
   const session = await authenticate();
-  const res = await fetch('/api' + path, { headers: { authorization: 'Bearer ' + session } });
+  const proof = adminProof();
+  const res = await fetch('/api' + path, { headers: { authorization: 'Bearer ' + session, ...(proof ? { 'x-admin-proof': proof } : {}) } });
   if (!res.ok) throw new ApiError(res.status, 'image');
   return URL.createObjectURL(await res.blob());
 }

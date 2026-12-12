@@ -38,8 +38,13 @@ export function createBot(db: Db, config: Config): BotHandle {
     `${esc(u.first_name || 'Без имени')}${u.username ? ' @' + esc(u.username) : ''} · <code>${esc(u.user_id)}</code>`;
 
   async function topupCard(id: string) {
-    const t = (await db.query(`SELECT t.*, u.first_name, u.username FROM topups t JOIN users u ON u.id=t.user_id WHERE t.id=$1`, [id])).rows[0];
+    const t = (await db.query(`SELECT t.*, u.first_name, u.username, s.status AS similar_status, s.user_id AS similar_user, s.submitted_at AS similar_at
+      FROM topups t JOIN users u ON u.id=t.user_id LEFT JOIN topups s ON s.id=t.receipt_similar WHERE t.id=$1`, [id])).rows[0];
     if (!t) return null;
+    const similarStatus: Record<string, string> = { approved: 'уже зачислен', pending: 'ждёт проверки', rejected: 'был отклонён' };
+    const warn = t.receipt_similar
+      ? `⚠️ <b>Похоже на повторный чек</b> (совпадение ${Math.round((1 - t.receipt_distance / 1024) * 100)}%): заявка <code>${String(t.receipt_similar).slice(0, 8)}</code> ${similarStatus[t.similar_status] ?? ''}`
+        + `${String(t.similar_user) !== String(t.user_id) ? ', <b>другой покупатель</b>' : ''}. Сверьте время и номер операции в банке.` : '';
     const head = t.status === 'pending' ? '💳 <b>Новое пополнение — проверьте чек</b>'
       : t.status === 'approved' ? '✅ <b>Пополнение зачислено</b>' : '❌ <b>Пополнение отклонено</b>';
     const text = [head, '',
@@ -47,6 +52,7 @@ export function createBot(db: Db, config: Config): BotHandle {
       `Способ: ${esc(t.method_name)} (${esc(t.details)})`,
       `Покупатель: ${who(t)}`,
       `Заявка: <code>${t.id.slice(0, 8)}</code>`,
+      warn ? '\n' + warn : '',
       t.reason ? `Причина: ${esc(t.reason)}` : '',
     ].filter(Boolean).join('\n');
     const keyboard = t.status === 'pending'
@@ -237,6 +243,9 @@ export function createBot(db: Db, config: Config): BotHandle {
     if (!isAdmin(ctx)) return ctx.answerCallbackQuery({ text: 'Нет доступа', show_alert: true });
     const [action, id, code] = ctx.callbackQuery.data.split(':');
     const adminId = String(ctx.from.id);
+    const names: Record<string, string> = { ta: 'Зачислил чек', tr: 'Отклонить чек', tx: 'Отклонил чек', op: 'Взял заказ', od: 'Выполнил заказ', oc: 'Отменить заказ', ox: 'Отменил заказ' };
+    if (names[action]) void db.query("INSERT INTO admin_log (admin_id, source, action, target, details) VALUES ($1,'bot',$2,$3,$4)",
+      [adminId, `bot ${names[action]}`, String(id ?? ''), { reason: code ?? '' }]).catch(() => {});
     try {
       if (action === 'ta') {
         const r = await reviewTopup(db, id, adminId, 'approved');
@@ -297,6 +306,18 @@ export function createBot(db: Db, config: Config): BotHandle {
         safe(bot.api.setChatMenuButton({ menu_button: { type: 'web_app', text: 'Магазин', web_app: { url: config.publicUrl } } }).then(() => {}));
       }
       await bot.api.setMyCommands([{ command: 'start', description: 'Открыть магазин' }, { command: 'support', description: 'Написать в поддержку' }]);
+      // Описание бота — его видят в поиске Telegram и на экране «Начать». Русский по умолчанию + таджикский.
+      const about = {
+        ru: ['Дӯконча — магазин цифровых товаров в Telegram: Stars, Premium, пополнение Steam, голда Standoff 2, Robux, UC, NFT-подарки и Dushanbe Drift.',
+          'Оплата Alif и DC City, каждый чек проверяет человек, если заказ не выполнен — деньги вернутся на баланс. Только 18+.', 'Stars, Premium, Steam и донат в играх · Таджикистан'],
+        tg: ['Дӯконча — мағозаи молҳои рақамӣ дар Telegram: Stars, Premium, пур кардани Steam, тиллои Standoff 2, Robux, UC, тӯҳфаҳои NFT ва Dushanbe Drift.',
+          'Пардохт бо Alif ва DC City, ҳар расидро одам месанҷад, агар фармоиш иҷро нашавад — пул ба бақия бармегардад. Танҳо 18+.', 'Stars, Premium, Steam ва донат дар бозиҳо · Тоҷикистон'],
+      };
+      for (const [lang, [a, b, short]] of Object.entries(about)) {
+        const language_code = lang === 'ru' ? undefined : 'tg' as const;
+        safe(bot.api.setMyDescription(`${a}\n\n${b}`, { language_code }).then(() => {}));
+        safe(bot.api.setMyShortDescription(short, { language_code }).then(() => {}));
+      }
       if (useWebhook) {
         await bot.api.setWebhook(config.publicUrl + '/tg/webhook', { secret_token: webhookSecret, allowed_updates: ['message', 'callback_query'], drop_pending_updates: false });
         console.log('bot: webhook', config.publicUrl + '/tg/webhook');

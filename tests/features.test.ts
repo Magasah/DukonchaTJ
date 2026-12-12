@@ -97,9 +97,11 @@ test('профиль пользователя и ручная корректир
   assert.equal(profile.ledger.length, 1);
   // блокировка: покупать нельзя, писать в поддержку можно
   await admin('/admin/users/2005/block', 'POST', { blocked: true, reason: 'спам' });
-  const order = await user('/orders', 'POST', { kind: 'premium', units: 3, recipient: 'someone_ok', requestKey: h.key() });
+  assert.equal((await user('/me')).status, 401, 'блокировка сразу отзывает старые сессии');
+  const again = await h.login('2005', 'vip_user', false);   // Mini App сам перевходит по initData
+  const order = await again('/orders', 'POST', { kind: 'premium', units: 3, recipient: 'someone_ok', requestKey: h.key() });
   assert.equal(order.status, 403);
-  assert.equal((await user('/support/messages', 'POST', { text: 'Почему?', requestKey: h.key() })).status, 200);
+  assert.equal((await again('/support/messages', 'POST', { text: 'Почему?', requestKey: h.key() })).status, 200);
 });
 
 test('баннеры: сезонные и рекламные с периодом показа', async () => {

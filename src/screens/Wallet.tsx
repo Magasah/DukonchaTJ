@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, imageUrl, newKey } from '../lib/api';
+import { ApiError, api, imageUrl, newKey } from '../lib/api';
 import { fill } from '../i18n';
 import { date, moneyInput, parseMoney, tjs } from '../lib/format';
 import { go, invalidate, useQuery, useRoute, useStored } from '../lib/hooks';
@@ -141,10 +141,12 @@ function Transfer({ topup, done }: { topup: Topup; done(): void }) {
 
   async function choose(picked: File | undefined) {
     if (!picked) return;
-    const prepared = await prepareImage(picked);
-    setFile(prepared);
-    setPreview(URL.createObjectURL(prepared));
-    haptic.tap();
+    try {
+      const prepared = await prepareImage(picked);
+      setFile(prepared);
+      setPreview(URL.createObjectURL(prepared));
+      haptic.tap();
+    } catch (error) { haptic.error(); toast(errorText(t, error), 'error'); }
   }
   async function send() {
     try {
@@ -209,19 +211,41 @@ function Pending({ topup }: { topup: Topup }) {
   </>;
 }
 
-/** Сжимаем фото чека до JPEG ≤2000px: быстро грузится на мобильном интернете, без HEIC-сюрпризов. */
+/**
+ * Готовим чек на телефоне: любой формат, который умеет открыть сам телефон (JPEG, PNG, WebP, HEIC на iPhone), → JPEG ≤2000 px.
+ * Так чек быстро грузится на мобильном интернете, а сервер получает понятный ему формат. PDF не картинка — просим скриншот.
+ */
+// accept="image/*" без .heic специально: так iPhone сам отдаёт JPEG вместо HEIC.
 async function prepareImage(file: File): Promise<Blob> {
-  try {
-    const bitmap = await createImageBitmap(file);
-    const scale = Math.min(1, 2000 / Math.max(bitmap.width, bitmap.height));
+  if (file.type === 'application/pdf' || /\.pdf$/i.test(file.name)) throw new ApiError(415, 'pdf');
+  if (file.size > 25 * 1024 * 1024) throw new ApiError(413, 'too_large');
+  const draw = (source: CanvasImageSource, w: number, h: number) => {
+    const scale = Math.min(1, 2000 / Math.max(w, h));
     const canvas = document.createElement('canvas');
-    canvas.width = Math.round(bitmap.width * scale);
-    canvas.height = Math.round(bitmap.height * scale);
-    canvas.getContext('2d')!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    canvas.width = Math.max(1, Math.round(w * scale));
+    canvas.height = Math.max(1, Math.round(h * scale));
+    const ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = '#fff';               // прозрачный PNG → белый фон, а не чёрный
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+    return new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.88));
+  };
+  try {
+    const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+    const blob = await draw(bitmap, bitmap.width, bitmap.height);
     bitmap.close();
-    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.88));
-    return blob ?? file;
-  } catch {
-    return file;
-  }
+    if (blob) return blob;
+  } catch { /* старый WebView или HEIC — пробуем через <img> */ }
+  try {
+    const url = URL.createObjectURL(file);
+    try {
+      const img = new Image();
+      img.src = url;
+      await img.decode();
+      const blob = await draw(img, img.naturalWidth, img.naturalHeight);
+      if (blob) return blob;
+    } finally { URL.revokeObjectURL(url); }
+  } catch { /* телефон сам не открыл файл */ }
+  if (/heic|heif/i.test(file.type) || /\.hei[cf]$/i.test(file.name)) throw new ApiError(415, 'heic');
+  return file;   // отправим как есть — сервер проверит содержимое и ответит понятной ошибкой
 }

@@ -9,6 +9,8 @@ export type Config = {
   publicUrl: string;
   sessionSecret: string;
   devUserId: string;
+  /** 2FA для веб-админки: required — без кода админка закрыта (по умолчанию в production). */
+  admin2fa: 'required' | 'optional';
 };
 
 const fail = (message: string): never => { throw new Error(`Config: ${message}`); };
@@ -32,5 +34,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (devUserId && !/^[1-9]\d{0,14}$/.test(devUserId)) fail('DEV_USER_ID должен быть числом');
   // Без явного секрета (только разработка) выводим его из токена, чтобы сессии не сбрасывались на каждом старте.
   const sessionSecret = env.SESSION_SECRET || createHash('sha256').update('dukoncha-dev:' + botToken).digest('hex');
-  return { production, port: Number(env.PORT ?? 4173), databaseUrl, botToken, adminIds, publicUrl, sessionSecret, devUserId };
+  const admin2fa = (env.ADMIN_2FA ?? (production ? 'required' : 'optional')) as Config['admin2fa'];
+  if (!['required', 'optional'].includes(admin2fa)) fail('ADMIN_2FA: required или optional');
+  if (production && admin2fa !== 'required') fail('в production 2FA админа обязательна (ADMIN_2FA=required)');
+  return { production, port: Number(env.PORT ?? 4173), databaseUrl, botToken, adminIds, publicUrl, sessionSecret, devUserId, admin2fa };
 }

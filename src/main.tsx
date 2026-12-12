@@ -1,4 +1,4 @@
-import { StrictMode, useCallback, useEffect, useMemo, useState } from 'react';
+import { StrictMode, Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles/tokens.css';
 import './styles/components.css';
@@ -11,7 +11,8 @@ import { SeasonEffects } from './ui/Decor';
 import { Support } from './screens/Support';
 import { CategoryScreen, ProductScreen } from './screens/Catalog';
 import { LegalScreen, ReviewSheet, ReviewsScreen, TermsGate } from './screens/Trust';
-import { Admin } from './screens/Admin';
+// Админка грузится отдельным файлом только у админа: покупатель не скачивает её код.
+const Admin = lazy(() => import('./screens/Admin').then((m) => ({ default: m.Admin })));
 import { Buy } from './screens/Buy';
 import { Home } from './screens/Home';
 import { OrderDetail, Orders } from './screens/Orders';
@@ -128,7 +129,7 @@ function App() {
     case 'reviews': screen = <ReviewsScreen />; break;
     case 'c': screen = <CategoryScreen key={second} id={second ?? ''} />; break;
     case 'p': screen = <ProductScreen key={second} id={Number(second) || 0} />; break;
-    case 'admin': screen = <Admin key={route.parts.join('/')} section={second ?? ''} id={route.parts[2] ?? ''} query={route.params} />; break;
+    case 'admin': screen = <Suspense fallback={<main className="screen no-tabs"><Skeleton height={300} /></main>}><Admin key={route.parts.join('/')} section={second ?? ''} id={route.parts[2] ?? ''} query={route.params} /></Suspense>; break;
     default: screen = <Home decor={decor} />;
   }
   return <AppContext.Provider value={ctx}>

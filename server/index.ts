@@ -14,15 +14,25 @@ const app = createApp(db, config, bot?.notifier ?? logNotifier, (app) => bot?.mo
 const server = app.listen(config.port, '127.0.0.1', () => {
   console.log(`Дӯконча API · http://127.0.0.1:${config.port} · ${config.production ? 'production' : 'development'}${bot ? '' : ' · без бота'}`);
 });
+// Медленные клиенты (атака Slowloris) не держат соединения вечно.
+server.headersTimeout = 15_000;
+server.requestTimeout = 30_000;
+server.keepAliveTimeout = 5_000;
+server.maxHeadersCount = 60;
+
+// Неожиданная ошибка — в лог и аккуратный перезапуск менеджером процессов (systemd/pm2), а не работа в сломанном состоянии.
+process.on('unhandledRejection', (error) => { console.error('unhandledRejection', error); });
+process.on('uncaughtException', (error) => { console.error('uncaughtException', error); void shutdown('uncaughtException', 1); });
+
 if (bot) await bot.start();
 startRateTimer(db);
 
-async function shutdown(signal: string) {
+async function shutdown(signal: string, code = 0) {
   console.log(signal, '→ останавливаюсь');
   server.close();
   await bot?.stop().catch(() => {});
-  await db.end();
-  process.exit(0);
+  await db.end().catch(() => {});
+  process.exit(code);
 }
 process.on('SIGINT', () => void shutdown('SIGINT'));
 process.on('SIGTERM', () => void shutdown('SIGTERM'));

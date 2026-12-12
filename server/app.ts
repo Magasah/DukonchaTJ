@@ -1,10 +1,11 @@
 import express, { type NextFunction, type Request, type Response } from 'express';
-import sharp from 'sharp';
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type { Config } from './config.ts';
 import type { Db } from './db.ts';
 import { readSession, signSession, verifyInitData } from './auth.ts';
+import { base32, checkTotp, cleanImage, decrypt, encrypt, limiter, readAdminProof, signAdminProof, totpUri } from './security.ts';
+import { randomBytes } from 'node:crypto';
 import { safe, type Notifier } from './notify.ts';
 import { catalog, quote, validatePricing, type Kind } from './pricing.ts';
 import {
@@ -27,36 +28,55 @@ declare module 'express-serve-static-core' { interface Request { userId: string;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const loopback = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 type Handler = (req: Request, res: Response) => Promise<unknown>;
-const route = (fn: Handler) => (req: Request, res: Response, next: NextFunction) => { fn(req, res).catch(next); };
+/** Асинхронный обработчик. middleware=true — после успеха передаёт запрос дальше. */
+const route = (fn: Handler, middleware = false) => (req: Request, res: Response, next: NextFunction) => { fn(req, res).then(() => { if (middleware) next(); }, next); };
 const requestKey = (value: unknown) => { if (typeof value !== 'string' || !uuid.test(value)) throw new AppError(400, 'request_key'); return value; };
 const param = (req: Request, name: string) => String(req.params[name] ?? '');
 
-/** Простой лимит запросов на изменение: 40 в минуту на пользователя. */
-function rateLimiter(limit = 40, windowMs = 60_000) {
-  const hits = new Map<string, { n: number; until: number }>();
-  setInterval(() => { const now = Date.now(); for (const [k, v] of hits) if (v.until < now) hits.delete(k); }, windowMs).unref();
-  return (key: string) => {
-    const now = Date.now();
-    const entry = hits.get(key);
-    if (!entry || entry.until < now) { hits.set(key, { n: 1, until: now + windowMs }); return; }
-    if (++entry.n > limit) throw new AppError(429, 'rate');
-  };
-}
+/** Картинка от админа (баннеры, товары) → WebP. Та же строгая проверка, что и у чеков. */
+const toWebp = async (body: unknown, w: number, h: number, q = 82) => (await cleanImage(body, w, h, q)).webp;
 
-/** Картинка от пользователя → нормализованный WebP. */
-async function toWebp(body: unknown, width: number, height: number, quality = 82): Promise<Buffer> {
-  if (!Buffer.isBuffer(body) || body.length < 100) throw new AppError(415, 'image');
-  try {
-    return await sharp(body, { limitInputPixels: 40_000_000 }).rotate()
-      .resize({ width, height, fit: 'inside', withoutEnlargement: true }).webp({ quality }).toBuffer();
-  } catch { throw new AppError(415, 'image'); }
+/** Что из тела запроса записать в журнал админа: без картинок и длинных текстов. */
+function summarize(body: unknown): Record<string, unknown> {
+  if (!body || typeof body !== 'object' || Buffer.isBuffer(body)) return Buffer.isBuffer(body) ? { bytes: body.length } : {};
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(body as Record<string, unknown>).slice(0, 20)) {
+    if (/code|secret|token|password/i.test(k)) continue;
+    out[k] = typeof v === 'string' ? v.slice(0, 200) : typeof v === 'number' || typeof v === 'boolean' || v === null ? v : '[…]';
+  }
+  return out;
 }
 
 export function createApp(db: Db, config: Config, notifier: Notifier, extra?: (app: express.Express) => void, botUsername: () => string = () => '') {
   const app = express();
-  const limit = rateLimiter();
+  const perUser = limiter(40, 60_000);          // изменения от одного пользователя
+  // У мобильных операторов много абонентов за одним IP (CGNAT), поэтому лимиты по IP щедрые, а строгие — по пользователю.
+  const perIp = limiter(600, 60_000);           // запросы к API с одного IP (флуд)
+  const authIp = limiter(120, 60_000);          // вход с одного IP (перебор)
+  const uploads = limiter(12, 10 * 60_000);     // загрузки картинок
+  const otpTries = limiter(5, 10 * 60_000, 'otp_rate');  // перебор кода 2FA
   app.disable('x-powered-by');
-  app.set('trust proxy', 'loopback');
+  app.set('trust proxy', 'loopback');           // настоящий IP берём только от своего обратного прокси (Caddy на этом же сервере)
+  app.set('query parser', 'simple');            // без вложенных объектов в ?query — нечем «загрязнить» прототип
+  const ip = (req: Request) => req.ip ?? req.socket.remoteAddress ?? '';
+
+  // Версия сессий пользователя: читаем из базы не чаще раза в 10 секунд.
+  const versions = new Map<string, { v: number; until: number }>();
+  const sessionVersion = async (userId: string) => {
+    const hit = versions.get(userId);
+    if (hit && hit.until > Date.now()) return hit.v;
+    const v = (await db.query('SELECT session_version FROM users WHERE id=$1', [userId])).rows[0]?.session_version ?? -1;
+    if (versions.size > 50_000) versions.clear();
+    versions.set(userId, { v, until: Date.now() + 10_000 });
+    return v as number;
+  };
+  const bumpSessions = async (userId: string) => {
+    await db.query('UPDATE users SET session_version = session_version + 1 WHERE id=$1', [userId]);
+    versions.delete(userId);
+  };
+  const adminLog = (adminId: string, action: string, target: string, details: Record<string, unknown>, from: string, status: number | null) =>
+    db.query('INSERT INTO admin_log (admin_id, source, action, target, details, ip, status) VALUES ($1,$2,$3,$4,$5,$6,$7)',
+      [adminId, 'web', action.slice(0, 120), target.slice(0, 120), details, from.slice(0, 64), status]).catch((e) => console.error('admin_log', e.message));
 
   // Настройки приложения читаются на каждый запрос — держим 3 секунды в памяти.
   let appCache: { value: AppSettings; until: number } | null = null;
@@ -67,12 +87,29 @@ export function createApp(db: Db, config: Config, notifier: Notifier, extra?: (a
     return value;
   };
 
-  app.use((_req, res, next) => {
+  // Заголовки безопасности на каждый ответ.
+  const csp = [
+    "default-src 'self'",
+    "script-src 'self' https://telegram.org",          // никаких inline-скриптов и eval: XSS не исполнится
+    "style-src 'self' 'unsafe-inline'",                // style="" у React-компонентов
+    "img-src 'self' data: blob: https://t.me https://*.t.me https://telegram.org https://*.telegram.org",
+    "font-src 'self'", "connect-src 'self'", "media-src 'self'", "worker-src 'none'", "manifest-src 'self'",
+    "object-src 'none'", "base-uri 'none'", "form-action 'none'",
+    "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org",   // открыть внутри себя может только Telegram Web
+    ...(config.production ? ['upgrade-insecure-requests'] : []),
+  ].join('; ');
+  app.use((req, res, next) => {
     res.set({
+      'Content-Security-Policy': csp,
       'X-Content-Type-Options': 'nosniff',
       'Referrer-Policy': 'no-referrer',
-      'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline' https://telegram.org; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://t.me https://*.t.me https://telegram.org https://*.telegram.org; connect-src 'self'; frame-ancestors https://web.telegram.org https://*.telegram.org 'self'; base-uri 'none'; form-action 'none'",
+      'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()',
+      'Cross-Origin-Resource-Policy': 'same-origin',
+      'X-DNS-Prefetch-Control': 'off',
+      'X-Permitted-Cross-Domain-Policies': 'none',
+      ...(config.production ? { 'Strict-Transport-Security': 'max-age=63072000; includeSubDomains; preload' } : {}),
     });
+    if (req.path.startsWith('/api/')) { try { perIp.hit(ip(req)); } catch (error) { return next(error); } }
     next();
   });
   extra?.(app);   // вебхук бота подключается до JSON-парсера API
@@ -93,24 +130,24 @@ export function createApp(db: Db, config: Config, notifier: Notifier, extra?: (a
 
   /* ---------- вход ---------- */
   app.post('/api/auth', express.json({ limit: '16kb' }), route(async (req, res) => {
+    authIp.hit(ip(req));
     let user = verifyInitData(req.body?.initData, config.botToken);
     if (!user && config.devUserId && !req.body?.initData && loopback.has(req.socket.remoteAddress ?? '')) {
       user = { id: config.devUserId, username: 'dev_user', firstName: 'Dev', lastName: '', photoUrl: '', languageCode: 'ru', isPremium: false };
     }
     if (!user) throw new AppError(401, 'auth');
     await upsertUser(db, user);
-    res.json({ token: signSession(user.id, config.sessionSecret) });
+    res.json({ token: signSession(user.id, config.sessionSecret, await sessionVersion(user.id)) });
   }));
 
-  app.use('/api', (req, _res, next) => {
+  app.use('/api', route(async (req) => {
     const token = /^Bearer (.+)$/.exec(req.get('authorization') ?? '')?.[1];
-    const userId = readSession(token, config.sessionSecret);
-    if (!userId) return next(new AppError(401, 'auth'));
-    req.userId = userId;
-    req.isAdmin = config.adminIds.has(userId) || (!config.production && userId === config.devUserId && config.adminIds.size === 0);
-    if (req.method !== 'GET') { try { limit(userId); } catch (error) { return next(error); } }
-    next();
-  });
+    const session = readSession(token, config.sessionSecret);
+    if (!session || session.version !== await sessionVersion(session.userId)) throw new AppError(401, 'auth');
+    req.userId = session.userId;
+    req.isAdmin = config.adminIds.has(session.userId) || (!config.production && session.userId === config.devUserId && config.adminIds.size === 0);
+    if (req.method !== 'GET') perUser.hit(session.userId);
+  }, true));
 
   // Режим обслуживания: покупатели только смотрят и пишут в поддержку, админ работает как обычно.
   app.use('/api', (req, _res, next) => {
@@ -118,10 +155,12 @@ export function createApp(db: Db, config: Config, notifier: Notifier, extra?: (a
     appSettings().then((s) => next(s.maintenance ? new AppError(503, 'maintenance') : undefined), next);
   });
 
-  const imageBody = express.raw({ type: ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif'], limit: '10mb' });
+  // Тип файла определяем по содержимому (security.ts), а не по Content-Type: Android и iPhone присылают разное, а подделать заголовок легко.
+  const imageBody = express.raw({ type: () => true, limit: '12mb' });
   const jsonBody = express.json({ limit: '32kb' });
   app.use('/api', (req, res, next) => {
     const upload = req.method === 'POST' && (/^\/topups\/[^/]+\/receipt$/.test(req.path) || req.path === '/admin/media');
+    if (upload) { try { uploads.hit(req.userId); } catch (error) { return next(error); } }
     (upload ? imageBody : jsonBody)(req, res, next);
   });
 
@@ -213,9 +252,9 @@ export function createApp(db: Db, config: Config, notifier: Notifier, extra?: (a
   }));
   app.post('/api/topups/:id/receipt', route(async (req, res) => {
     if (!uuid.test(param(req, 'id'))) throw new AppError(404, 'missing');
-    const image = await toWebp(req.body, 1600, 2400);
+    const clean = await cleanImage(req.body, 1600, 2400);
     const before = await openTopup(db, req.userId);
-    const topup = await attachReceipt(db, req.userId, param(req, 'id'), image);
+    const topup = await attachReceipt(db, req.userId, param(req, 'id'), { image: clean.webp, sha256: clean.sha256, phash: clean.phash });
     if (before?.status === 'draft') safe(notifier.topupSubmitted(topup!.id));
     res.json(topup);
   }));
@@ -243,10 +282,87 @@ export function createApp(db: Db, config: Config, notifier: Notifier, extra?: (a
   /* ---------- админ ---------- */
   app.use('/api/admin', (req, _res, next) => next(req.isAdmin ? undefined : new AppError(403, 'forbidden')));
 
+  /* ---------- 2FA админа (TOTP) ---------- */
+  const otpKey = config.sessionSecret;
+  const twoFa = async (userId: string) => (await db.query('SELECT secret, enabled, last_step FROM admin_2fa WHERE user_id=$1', [userId])).rows[0] as
+    { secret: Buffer; enabled: boolean; last_step: string } | undefined;
+  /** Проверить код и запомнить шаг: тот же код второй раз не пройдёт. */
+  const useCode = async (userId: string, row: { secret: Buffer; last_step: string }, code: unknown) => {
+    otpTries.hit(userId);
+    const step = checkTotp(decrypt(row.secret, otpKey, 'totp'), code, Number(row.last_step));
+    if (step === null) throw new AppError(400, 'otp');
+    const { rowCount } = await db.query('UPDATE admin_2fa SET last_step=$2 WHERE user_id=$1 AND last_step < $2', [userId, step]);
+    if (!rowCount) throw new AppError(400, 'otp');
+    otpTries.reset(userId);
+  };
+  app.get('/api/admin/2fa', route(async (req, res) => {
+    const row = await twoFa(req.userId);
+    res.json({ enabled: !!row?.enabled, required: config.admin2fa === 'required',
+      verified: !!row?.enabled && readAdminProof(req.get('x-admin-proof'), req.userId, row.secret, otpKey) });
+  }));
+  app.post('/api/admin/2fa/setup', route(async (req, res) => {
+    const row = await twoFa(req.userId);
+    if (row?.enabled) throw new AppError(409, 'state');
+    const secret = randomBytes(20);
+    await db.query(`INSERT INTO admin_2fa (user_id, secret) VALUES ($1,$2)
+                    ON CONFLICT (user_id) DO UPDATE SET secret=EXCLUDED.secret, last_step=0, created_at=now()`, [req.userId, encrypt(secret, otpKey, 'totp')]);
+    const b32 = base32(secret);
+    void adminLog(req.userId, '2fa.setup', req.userId, {}, ip(req), 200);
+    res.json({ secret: b32.replace(/(.{4})/g, '$1 ').trim(), uri: totpUri(b32, 'admin ' + req.userId) });
+  }));
+  app.post('/api/admin/2fa/enable', route(async (req, res) => {
+    const row = await twoFa(req.userId);
+    if (!row || row.enabled) throw new AppError(409, 'state');
+    await useCode(req.userId, row, req.body?.code);
+    await db.query('UPDATE admin_2fa SET enabled=true, enabled_at=now() WHERE user_id=$1', [req.userId]);
+    void adminLog(req.userId, '2fa.enable', req.userId, {}, ip(req), 200);
+    res.json({ proof: signAdminProof(req.userId, row.secret, otpKey) });
+  }));
+  app.post('/api/admin/2fa/verify', route(async (req, res) => {
+    const row = await twoFa(req.userId);
+    if (!row?.enabled) throw new AppError(409, 'state');
+    try { await useCode(req.userId, row, req.body?.code); }
+    catch (error) { void adminLog(req.userId, '2fa.fail', req.userId, {}, ip(req), 400); throw error; }
+    res.json({ proof: signAdminProof(req.userId, row.secret, otpKey) });
+  }));
+  app.post('/api/admin/2fa/disable', route(async (req, res) => {
+    if (config.admin2fa === 'required') throw new AppError(403, '2fa_required');
+    const row = await twoFa(req.userId);
+    if (!row?.enabled) throw new AppError(409, 'state');
+    await useCode(req.userId, row, req.body?.code);
+    await db.query('DELETE FROM admin_2fa WHERE user_id=$1', [req.userId]);
+    void adminLog(req.userId, '2fa.disable', req.userId, {}, ip(req), 200);
+    res.json({ ok: true });
+  }));
+
+  // Всё остальное в админке — только после кода 2FA (если она включена или обязательна).
+  app.use('/api/admin', route(async (req) => {
+    const row = await twoFa(req.userId);
+    if (row?.enabled) { if (!readAdminProof(req.get('x-admin-proof'), req.userId, row.secret, otpKey)) throw new AppError(403, '2fa'); }
+    else if (config.admin2fa === 'required') throw new AppError(403, '2fa_setup');
+  }, true));
+
+  // Журнал: каждое изменение в админке — кто, что, когда, откуда, с каким результатом.
+  app.use('/api/admin', (req, res, next) => {
+    if (req.method === 'GET') return next();
+    const path = req.path;   // путь внутри /api/admin — запоминаем сейчас, к концу ответа Express его восстановит
+    const action = `${req.method} /admin${path.replace(/\/[0-9a-f-]{8,}|\/\d+/gi, '/:id')}`;
+    const target = /\/([0-9a-f-]{8,}|\d+)(\/|$)/i.exec(path)?.[1] ?? '';
+    res.on('finish', () => void adminLog(req.userId, action, target, summarize(req.body), ip(req), res.statusCode));
+    next();
+  });
+  app.get('/api/admin/log', route(async (req, res) => {
+    const before = Number(req.query.before) || Number.MAX_SAFE_INTEGER;
+    res.json((await db.query(`SELECT l.id, l.admin_id, l.source, l.action, l.target, l.details, l.ip, l.status, l.created_at, u.first_name, u.username
+      FROM admin_log l LEFT JOIN users u ON u.id=l.admin_id WHERE l.id < $1 ORDER BY l.id DESC LIMIT 100`, [before])).rows);
+  }));
+
   app.get('/api/admin/overview', route(async (_req, res) => {
     const [topups, orders, stats] = await Promise.all([
-      db.query(`SELECT t.id, t.amount, t.fee, t.pay_amount, t.method_name, t.status, t.reason, t.submitted_at, t.created_at, t.user_id, u.username, u.first_name
-                FROM topups t JOIN users u ON u.id=t.user_id WHERE t.status IN ('pending','approved','rejected')
+      db.query(`SELECT t.id, t.amount, t.fee, t.pay_amount, t.method_name, t.status, t.reason, t.submitted_at, t.created_at, t.user_id, u.username, u.first_name,
+                  t.receipt_similar, t.receipt_distance, s.status AS similar_status, s.user_id AS similar_user, s.submitted_at AS similar_at,
+                  (s.user_id IS NOT NULL AND s.user_id <> t.user_id) AS similar_other_user
+                FROM topups t JOIN users u ON u.id=t.user_id LEFT JOIN topups s ON s.id=t.receipt_similar WHERE t.status IN ('pending','approved','rejected')
                 ORDER BY (t.status='pending') DESC, COALESCE(t.submitted_at, t.created_at) DESC LIMIT 60`),
       db.query(`SELECT o.id, o.kind, o.units, o.recipient, o.title, o.price, o.cost, o.profit, o.status, o.cancel_reason, o.delivery, o.created_at, o.user_id, u.username, u.first_name,
                   c.icon, c.delivery AS delivery_mode, c.input_label
@@ -343,7 +459,12 @@ export function createApp(db: Db, config: Config, notifier: Notifier, extra?: (a
     if (typeof req.body?.blocked !== 'boolean') throw new AppError(400, 'invalid');
     if (config.adminIds.has(param(req, 'id'))) throw new AppError(400, 'admin');
     await setBlocked(db, param(req, 'id'), req.body.blocked, String(req.body.reason ?? ''));
+    if (req.body.blocked) await bumpSessions(param(req, 'id'));
     res.json(await userProfile(db, param(req, 'id')));
+  }));
+  app.post('/api/admin/users/:id/sessions/reset', route(async (req, res) => {
+    await bumpSessions(param(req, 'id'));
+    res.json({ ok: true });
   }));
   app.post('/api/admin/users/:id/note', route(async (req, res) => {
     await setNote(db, param(req, 'id'), String(req.body?.note ?? ''));

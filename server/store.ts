@@ -113,10 +113,37 @@ export async function cancelDraft(db: Db, userId: string, topupId: string) {
   if (!rowCount) throw new AppError(409, 'state');
 }
 
-export async function attachReceipt(db: Db, userId: string, topupId: string, image: Buffer) {
-  const { rows } = await db.query(
-    `UPDATE topups SET receipt=$3, status='pending', submitted_at=now()
-     WHERE id=$1 AND user_id=$2 AND status='draft' RETURNING ${topupFields}`, [topupId, userId, image]);
+/**
+ * Порог похожести чеков (бит из 1024). Замер: тот же скриншот, пересжатый в JPEG (так пересылает Telegram), — до 18 бит;
+ * разные переводы в одном банке — от 43. Сильно уменьшенный или обрезанный чек может пройти без предупреждения — поэтому админ
+ * всё равно сверяет время и номер операции в банке.
+ */
+export const SIMILAR_RECEIPT = 26;
+
+export type ReceiptPrint = { image: Buffer; sha256: Buffer; phash: string };
+
+/**
+ * Чек к заявке. Защита от повторного чека:
+ *  1) тот же файл уже висит на другой живой заявке (ждёт или зачислена) — отказ (уникальный индекс, без гонок);
+ *  2) похожая картинка (пересохранили, обрезали, сделали скриншот скриншота) — пропускаем, но админ видит предупреждение
+ *     со ссылкой на прошлую заявку и расстоянием. Решает человек: разные переводы в одном банке тоже похожи.
+ */
+export async function attachReceipt(db: Db, userId: string, topupId: string, print: ReceiptPrint) {
+  const similar = (await db.query(
+    `SELECT id, bit_count(receipt_phash # $2::bit(1024))::int AS distance FROM topups
+     WHERE receipt_phash IS NOT NULL AND id <> $1 AND status IN ('pending','approved','rejected') AND submitted_at > now() - interval '180 days'
+     ORDER BY distance LIMIT 1`, [topupId, print.phash])).rows[0];
+  const near = similar && similar.distance <= SIMILAR_RECEIPT ? similar : null;
+  let rows;
+  try {
+    ({ rows } = await db.query(
+      `UPDATE topups SET receipt=$3, receipt_sha256=$4, receipt_phash=$5::bit(1024), receipt_similar=$6, receipt_distance=$7, status='pending', submitted_at=now()
+       WHERE id=$1 AND user_id=$2 AND status='draft' RETURNING ${topupFields}`,
+      [topupId, userId, print.image, print.sha256, print.phash, near?.id ?? null, near?.distance ?? null]));
+  } catch (error) {
+    if ((error as { code?: string }).code === '23505') throw new AppError(409, 'receipt_duplicate');
+    throw error;
+  }
   if (!rows[0]) {
     const current = await db.query('SELECT status FROM topups WHERE id=$1 AND user_id=$2', [topupId, userId]);
     if (current.rows[0]?.status === 'pending') return (await openTopup(db, userId));  // повтор после сворачивания — уже отправлено

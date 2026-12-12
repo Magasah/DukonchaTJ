@@ -134,6 +134,8 @@ export function UserProfile({ id }: { id: string }) {
     </Group>
     <Group>
       <Row onClick={() => setAdjust(true)} icon={<Tile icon="wallet" tone="green" />} title="Начислить / списать" />
+      <Row onClick={async () => { try { await api(`/admin/users/${id}/sessions/reset`, { body: {} }); toast('Сессии сброшены'); } catch (error) { toast(errorText(t, error), 'error'); } }}
+        icon={<Tile icon="logout" tone="orange" />} title="Сбросить сессии" sub="Выйдет на всех устройствах, войдёт заново через Telegram" />
       <Row onClick={() => u.blocked ? void block(false) : setBlocking(true)} icon={<Tile icon="shield" tone="red" />} title={u.blocked ? 'Разблокировать' : 'Заблокировать'} tone={u.blocked ? undefined : 'danger'} />
       {p.tickets[0] && <Row href={'#/admin/chat/' + p.tickets[0].id} icon={<Tile icon="chat" tone="indigo" />} title="Чат поддержки" sub={p.tickets[0].status === 'open' ? 'открыт' : 'закрыт'} />}
     </Group>

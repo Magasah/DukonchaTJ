@@ -454,3 +454,10 @@ button.row:active, a.row:active { background: var(--fill); }
 .footer-pay img { height: 26px; width: 40px; object-fit: contain; border-radius: 6px; background: #fff; padding: 2px 4px; }
 .footer-pay .age { height: 26px; padding: 0 8px; border-radius: 6px; border: 1.5px solid var(--text-2); color: var(--text-2); font: 700 12px/23px var(--font); }
 .section-title { display: flex; align-items: center; justify-content: space-between; }
+
+/* Предупреждение под строкой (повторный чек и т. п.) */
+.row-warning { margin: 0 var(--s4) var(--s2) 58px; padding: var(--s2) var(--s3); border-radius: 14px; background: color-mix(in srgb, var(--warning) 16%, transparent); color: var(--text); }
+
+/* 2FA */
+.otp-input { letter-spacing: .5em; text-align: center; font: 600 26px/32px var(--font); font-variant-numeric: tabular-nums; }
+.secret-box { font: 600 15px/22px ui-monospace, "SF Mono", Menlo, monospace; word-break: break-all; background: var(--fill); border-radius: 14px; padding: var(--s3); user-select: all; }
