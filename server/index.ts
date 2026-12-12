@@ -8,7 +8,12 @@ import { startJobs } from './jobs.ts';
 
 const config = loadConfig();
 const db = createPool(config.databaseUrl);
-await migrate(db);
+try { await migrate(db); }
+catch (error) {
+  console.error('База недоступна:', (error as Error).message,
+    '\n→ проверьте DATABASE_URL: в Railway это ссылка ${{Postgres.DATABASE_URL}} на сервис базы в том же проекте');
+  process.exit(1);
+}
 
 const bot = config.botToken ? createBot(db, config) : null;
 const app = createApp(db, config, bot?.notifier ?? logNotifier, {
@@ -33,7 +38,19 @@ process.on('uncaughtException', (error) => {
   void alert.finally(() => shutdown('uncaughtException', 1));
 });
 
-if (bot) await bot.start();
+// Бот не должен ронять сайт: если Telegram недоступен или токен неверный — пишем понятную ошибку и пробуем снова.
+async function startBot(attempt = 1): Promise<void> {
+  if (!bot) return;
+  try { await bot.start(); }
+  catch (error) {
+    const message = (error as Error).message ?? String(error);
+    const hint = /401|Unauthorized/i.test(message) ? ' → BOT_TOKEN неверный или отозван: возьмите новый в @BotFather и обновите переменную'
+      : /404|Not Found/i.test(message) ? ' → BOT_TOKEN неверный: проверьте, что скопирован целиком' : '';
+    console.error(`bot: не запустился (попытка ${attempt}): ${message}${hint}`);
+    setTimeout(() => void startBot(attempt + 1), Math.min(60_000, 5_000 * attempt)).unref();
+  }
+}
+await startBot();
 startRateTimer(db);
 startJobs(db, bot?.alerts ?? null);   // черновики, напоминания админу, отчёт за день
 
