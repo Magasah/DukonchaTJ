@@ -19,7 +19,7 @@ type Data = { categories: Cat[]; products: Prod[] };
 
 const problems: Record<string, string> = { no_cost: 'Укажите закупку', fixed_too_low: 'Цена ниже закупки', sold_out: 'Продано', cost_estimated: 'Закупка примерная' };
 const inputTypes: { value: InputType; label: string }[] = [
-  { value: 'game_id', label: 'ID игрока' }, { value: 'install_id', label: 'ID установки' }, { value: 'tg_username', label: 'Username TG' }, { value: 'tiktok', label: 'TikTok' }, { value: 'none', label: 'Не нужно' },
+  { value: 'game_id', label: 'ID игрока' }, { value: 'install_id', label: 'ID установки' }, { value: 'tg_username', label: 'Username TG' }, { value: 'tg_login', label: 'Вход: Telegram' }, { value: 'tiktok_login', label: 'Вход: TikTok' }, { value: 'tiktok', label: 'Ник TikTok' }, { value: 'none', label: 'Не нужно' },
 ];
 const money = (v: number | null) => v === null ? '' : String(v / 100).replace('.', ',');
 const toInt = (s: string) => { const v = Math.round(Number(s.replace(',', '.').replace(/\s/g, '')) * 100); return s.trim() && Number.isFinite(v) && v > 0 ? v : null; };

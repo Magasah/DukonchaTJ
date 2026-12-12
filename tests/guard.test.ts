@@ -78,3 +78,32 @@ test('очередь тяжёлой работы и кэш', async () => {
   cache.set('big', 'x'.repeat(60), 1000);
   assert.equal(cache.get('big'), undefined, 'слишком большое не кэшируется');
 });
+
+test('Railway: слушаем снаружи контейнера, доверяем одному прокси, домен берём из Railway, строгий режим', () => {
+  const env = { DATABASE_URL: 'postgres://x@db/x', BOT_TOKEN: '123456:TEST_TOKEN_abcdefghijklmnopqrstuvwxyz', ADMIN_IDS: '900000001',
+    SESSION_SECRET: 'a7f3c9e1b5d8f2a4c6e0b9d3f7a1c5e8', RAILWAY_ENVIRONMENT: 'production', RAILWAY_PUBLIC_DOMAIN: 'dukoncha.up.railway.app', PORT: '8080' };
+  const c = loadConfig(env);
+  assert.equal(c.host, '::');
+  assert.equal(c.trustProxy, false);
+  assert.equal(c.clientIpHeader, 'x-real-ip', 'IP — из X-Real-IP, который Railway перезаписывает');
+  assert.equal(c.production, true, 'https на Railway = production, даже без NODE_ENV');
+  assert.equal(c.publicUrl, 'https://dukoncha.up.railway.app');
+  assert.equal(c.port, 8080);
+  assert.equal(c.admin2fa, 'required', 'https-адрес Railway — строгий режим');
+  assert.throws(() => loadConfig({ ...env, DEV_USER_ID: '1' }), /DEV_USER_ID/);
+  assert.throws(() => loadConfig({ ...env, TRUST_PROXY: 'true' }), /TRUST_PROXY/);
+});
+
+test('Railway: лимит входа по X-Real-IP — один атакующий блокируется, остальные покупатели нет', async () => {
+  const db = createPool('postgres://postgres@127.0.0.1:5432/dukoncha_test');
+  const config = { ...loadConfig({ ...base, DATABASE_URL: 'postgres://postgres@127.0.0.1:5432/dukoncha_test' }), clientIpHeader: 'x-real-ip', trustProxy: false as const };
+  const server = createApp(db, config, logNotifier).listen(0, '127.0.0.1');
+  await new Promise((r) => server.once('listening', r));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/auth`;
+  const auth = (ip: string) => fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', 'x-real-ip': ip }, body: '{"initData":"bad"}' }).then((r) => r.status);
+  try {
+    const attacker = await Promise.all(Array.from({ length: 130 }, () => auth('203.0.113.66')));
+    assert.ok(attacker.includes(429), 'атакующий упёрся в лимит');
+    assert.equal(await auth('198.51.100.7'), 401, 'другой покупатель не заблокирован (401 = обычная проверка подписи)');
+  } finally { server.close(); await db.end(); }
+});

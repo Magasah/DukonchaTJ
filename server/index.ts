@@ -16,8 +16,8 @@ const app = createApp(db, config, bot?.notifier ?? logNotifier, {
   botUsername: () => bot?.username() ?? '',
   membership: bot?.membership,   // без бота (разработка) подписка не проверяется
 });
-const server = app.listen(config.port, '127.0.0.1', () => {
-  console.log(`Дӯконча API · http://127.0.0.1:${config.port} · ${config.production ? 'production' : 'development'}${bot ? '' : ' · без бота'}`);
+const server = app.listen(config.port, config.host, () => {
+  console.log(`Дӯконча API · http://${config.host}:${config.port} · ${config.production ? 'production' : 'development'}${bot ? '' : ' · без бота'}`);
 });
 // Медленные клиенты (атака Slowloris) не держат соединения вечно.
 server.headersTimeout = 15_000;

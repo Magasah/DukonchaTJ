@@ -11,6 +11,8 @@ export type Notifier = {
   broadcastQueued(broadcastId: number): Promise<void>;                          // запустить рассылку
   broadcastTest(adminId: string, text: string, withButton: boolean): Promise<void>; // пробная — только себе
   serverError(text: string): Promise<void>;                                       // админу: сбой на сервере
+  codeRequested(orderId: number): Promise<void>;                                  // покупателю: введите код входа
+  codeSubmitted(orderId: number, code: string): Promise<void>;                    // админу: код пришёл (сообщение само удалится)
 };
 
 export const logNotifier: Notifier = {
@@ -25,6 +27,8 @@ export const logNotifier: Notifier = {
   async broadcastQueued(id) { console.log('[notify] broadcast queued (нет бота — не отправится)', id); },
   async broadcastTest(adminId) { console.log('[notify] broadcast test to', adminId); },
   async serverError(text) { console.error('[notify] server error', text); },
+  async codeRequested(id) { console.log('[notify] code requested for order', id); },
+  async codeSubmitted(id) { console.log('[notify] code submitted for order', id); },   // сам код в лог не пишем
 };
 
 /** Уведомление не должно ломать операцию с деньгами: ошибки только логируем. */

@@ -2,11 +2,13 @@
  * Фоновые задачи (раз в минуту):
  *  - брошенные черновики пополнения закрываются через 12 часов — покупатель может открыть новую заявку;
  *  - напоминания админу: чек ждёт 15 мин и 1 час, заказ не выполнен 30 мин и 3 часа;
- *  - отчёт за день в 23:00 по Душанбе.
+ *  - отчёт за день в 23:00 по Душанбе;
+ *  - данные входа (пароли, коды) у заказов старше 48 часов стираются.
  * Каждая задача обёрнута отдельно: сбой одной не останавливает остальные.
  */
 import type { Db } from './db.ts';
 import { tjs } from './money.ts';
+import { wipeOldLogins } from './store.ts';
 
 export type AdminAlerts = {
   remindTopup(topupId: string, minutes: number): Promise<void>;
@@ -70,6 +72,7 @@ export function startJobs(db: Db, alerts: AdminAlerts | null, log: (m: string) =
   const run = async (name: string, work: () => Promise<unknown>) => { try { await work(); } catch (e) { log(`job ${name}: ${(e as Error).message}`); } };
   const tick = async () => {
     await run('drafts', () => expireDrafts(db));
+    await run('wipe-logins', () => wipeOldLogins(db));   // данные входа живут не дольше 48 часов
     if (!alerts) return;
     await run('remind', () => remind(db, alerts));
     await run('daily', async () => {

@@ -44,6 +44,8 @@ const ru = {
   debited: '➖ Списано <b>{amount}</b>\n{note}\nБаланс: <b>{balance}</b>',
   supportReceived: '✅ Сообщение получено — оператор ответит в этом чате.',
   blocked: '⛔️ Доступ к магазину ограничен. Напишите в поддержку, если это ошибка.',
+  codeRequestTg: '🔑 <b>Нужен код входа · заказ №{id}</b>\n{title}\n\nTelegram прислал вам код (в чат «Telegram» или по SMS). Откройте заказ и введите его — у вас есть несколько минут.\n\n⚠️ Код вводите <b>только в приложении</b>, никому не пересылайте.',
+  codeRequestTiktok: '🔑 <b>Нужен код входа · заказ №{id}</b>\n{title}\n\nTikTok прислал вам код подтверждения (SMS или почта). Откройте заказ и введите его.\n\n⚠️ Код вводите <b>только в приложении</b>, никому не пересылайте.',
 };
 type Dict = typeof ru;
 
@@ -82,6 +84,8 @@ const tj: Dict = {
   debited: '➖ Гирифта шуд <b>{amount}</b>\n{note}\nБақия: <b>{balance}</b>',
   supportReceived: '✅ Паём гирифта шуд — оператор дар ҳамин чат ҷавоб медиҳад.',
   blocked: '⛔️ Дастрасӣ ба мағоза маҳдуд аст. Агар хато бошад, ба дастгирӣ нависед.',
+  codeRequestTg: '🔑 <b>Рамзи вуруд лозим · фармоиши №{id}</b>\n{title}\n\nTelegram ба шумо рамз фиристод (дар чати «Telegram» ё SMS). Фармоишро кушоед ва онро ворид кунед — чанд дақиқа вақт доред.\n\n⚠️ Рамзро <b>танҳо дар барнома</b> ворид кунед, ба касе нафиристед.',
+  codeRequestTiktok: '🔑 <b>Рамзи вуруд лозим · фармоиши №{id}</b>\n{title}\n\nTikTok ба шумо рамзи тасдиқ фиристод (SMS ё почта). Фармоишро кушоед ва онро ворид кунед.\n\n⚠️ Рамзро <b>танҳо дар барнома</b> ворид кунед, ба касе нафиристед.',
 };
 
 const en: Dict = {
@@ -119,6 +123,8 @@ const en: Dict = {
   debited: '➖ Debited <b>{amount}</b>\n{note}\nBalance: <b>{balance}</b>',
   supportReceived: '✅ Message received — an operator will reply in this chat.',
   blocked: '⛔️ Access to the shop is restricted. Contact support if this is a mistake.',
+  codeRequestTg: '🔑 <b>Login code needed · order #{id}</b>\n{title}\n\nTelegram sent you a code (in the “Telegram” chat or by SMS). Open the order and enter it — you have a few minutes.\n\n⚠️ Enter the code <b>only in the app</b>, never forward it.',
+  codeRequestTiktok: '🔑 <b>Login code needed · order #{id}</b>\n{title}\n\nTikTok sent you a verification code (SMS or email). Open the order and enter it.\n\n⚠️ Enter the code <b>only in the app</b>, never forward it.',
 };
 
 const dicts: Record<BotLang, Dict> = { ru, tj, en };

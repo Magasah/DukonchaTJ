@@ -7,12 +7,13 @@ import { readSession, signSession, verifyInitData } from './auth.ts';
 import { base32, checkTotp, cleanImage, decrypt, encrypt, limiter, readAdminProof, signAdminProof, totpUri } from './security.ts';
 import { randomBytes } from 'node:crypto';
 import type { Membership } from './membership.ts';
+import { initSecretBox } from './secretbox.ts';
 import { loadShedder, lruCache, semaphore } from './guard.ts';
 import { audienceSize, createBroadcast, listBroadcasts, stopBroadcast, validate as validateBroadcast } from './broadcast.ts';
 import { safe, type Notifier } from './notify.ts';
 import { catalog, quote, validatePricing, type Kind } from './pricing.ts';
 import {
-  AppError, adjustBalance, appLink, attachReceipt, balance, cancelDraft, createOrder, createTopup, getPricing, history, methods,
+  AppError, adjustBalance, requestLoginCode, revealLogin, submitLoginCode, appLink, attachReceipt, balance, cancelDraft, createOrder, createTopup, getPricing, history, methods,
   openTopup, orderFields, reviewTopup, savePricing, setOrderStatus, upsertUser, userOrders, userTopups,
 } from './store.ts';
 import {
@@ -64,6 +65,7 @@ export type AppOptions = {
 
 export function createApp(db: Db, config: Config, notifier: Notifier, options: AppOptions = {}) {
   const { mount: extra, botUsername = () => '', membership } = options;
+  initSecretBox(config.sessionSecret);
   const app = express();
   const k = config.rateLimitScale;
   const perUser = limiter(40 * k, 60_000);          // изменения от одного пользователя
@@ -86,9 +88,15 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
     return config.admin2fa !== 'required';
   };
   app.disable('x-powered-by');
-  app.set('trust proxy', 'loopback');           // настоящий IP берём только от своего обратного прокси (Caddy на этом же сервере)
+  app.set('trust proxy', config.trustProxy);    // настоящий IP — только от своего прокси (Caddy на VPS или прокси Railway), подделать нельзя
   app.set('query parser', 'simple');            // без вложенных объектов в ?query — нечем «загрязнить» прототип
-  const ip = (req: Request) => req.ip ?? req.socket.remoteAddress ?? '';
+  const ip = (req: Request) => {
+    if (config.clientIpHeader) {
+      const v = (req.get(config.clientIpHeader) ?? '').trim();
+      if (/^[0-9a-f.:]{3,45}$/i.test(v)) return v;
+    }
+    return req.ip ?? req.socket.remoteAddress ?? '';
+  };
 
   // Версия сессий пользователя: читаем из базы не чаще раза в 10 секунд.
   const versions = new Map<string, { v: number; until: number }>();
@@ -292,6 +300,15 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
     safe(notifier.reviewCreated(id));
     res.json({ ok: true });
   }));
+  const codeTries = limiter(10 * k, 10 * 60_000, 'code_rate');
+  // «Через вход»: покупатель вводит код из Telegram/TikTok, который запросил оператор.
+  app.post('/api/orders/:id/code', route(async (req, res) => {
+    codeTries.hit(req.userId);
+    const id = intId(req);
+    const code = await submitLoginCode(db, req.userId, id, req.body?.code);
+    safe(notifier.codeSubmitted(id, code));
+    res.json({ ok: true });
+  }));
   app.post('/api/orders/:id/review/skip', route(async (req, res) => { await skipReview(db, req.userId, intId(req)); res.json({ ok: true }); }));
   app.get('/api/reviews', route(async (req, res) => {
     const category = typeof req.query.category === 'string' && /^[a-z0-9-]{2,32}$/.test(req.query.category) ? req.query.category : undefined;
@@ -436,7 +453,8 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
                 FROM topups t JOIN users u ON u.id=t.user_id LEFT JOIN topups s ON s.id=t.receipt_similar WHERE t.status IN ('pending','approved','rejected')
                 ORDER BY (t.status='pending') DESC, COALESCE(t.submitted_at, t.created_at) DESC LIMIT 60`),
       db.query(`SELECT o.id, o.kind, o.units, o.recipient, o.title, o.price, o.cost, o.profit, o.status, o.cancel_reason, o.delivery, o.created_at, o.user_id, u.username, u.first_name,
-                  c.icon, c.delivery AS delivery_mode, c.input_label, c.input_type
+                  c.icon, c.delivery AS delivery_mode, c.input_label, c.input_type,
+                  (o.secret_box IS NOT NULL) AS has_secret, o.code_requested_at, o.code_submitted_at, (o.code_box IS NOT NULL) AS has_code, o.secret_wiped_at
                 FROM orders o JOIN users u ON u.id=o.user_id LEFT JOIN categories c ON c.id=o.category_id ORDER BY (o.status IN ('paid','processing')) DESC, o.id DESC LIMIT 80`),
       db.query(`SELECT
                   (SELECT COUNT(*)::int FROM users) AS users,
@@ -468,6 +486,14 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
     res.json(result);
   }));
 
+  app.post('/api/admin/orders/:id/request-code', route(async (req, res) => {
+    const id = intId(req);
+    await requestLoginCode(db, id);
+    safe(notifier.codeRequested(id));
+    res.json({ ok: true });
+  }));
+  // Открыть данные входа. POST — чтобы каждое открытие попало в журнал админа; ответ не кэшируется.
+  app.post('/api/admin/orders/:id/secret', route(async (req, res) => { res.json(await revealLogin(db, intId(req))); }));
   app.get('/api/admin/pricing', route(async (_req, res) => {
     const p = await getPricing(db);
     const rows = (kind: Kind, units: number[]) => units.map((n) => quote(p, kind, n)!);

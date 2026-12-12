@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { api, imageUrl } from '../lib/api';
 import { date, num, tjs } from '../lib/format';
 import { useQuery } from '../lib/hooks';
-import { Badge, Button, Card, Empty, ErrorState, Field, Group, Icon, Notice, Row, Screen, Segmented, Sheet, Skeleton, Status, Tile, errorText, useApp } from '../ui';
+import { Badge, Button, Card, CopyButton, Empty, ErrorState, Field, Group, Icon, Notice, Row, Screen, Segmented, Sheet, Skeleton, Status, Tile, errorText, useApp } from '../ui';
 import { AppSettingsForm, BannersAdmin, Chat, Chats, ReviewsAdmin, UserProfile, Users } from './AdminMore';
 import { AdminCatalogHome, AdminCategory, AdminProduct } from './AdminCatalog';
 import { SecurityAdmin, TwoFactorGate } from './AdminSecurity';
@@ -11,7 +11,8 @@ import { kindTile, type Order } from './Orders';
 
 type AdminTopup = { id: string; amount: number; fee: number; pay_amount: number; method_name: string; status: string; reason: string; submitted_at: string; created_at: string; user_id: string; username: string; first_name: string;
   receipt_similar?: string | null; receipt_distance?: number | null; similar_status?: string; similar_other_user?: boolean };
-type AdminOrder = Order & { cost: number; profit: number; user_id: string; username: string; first_name: string; delivery_mode?: string | null; input_label?: string | null; input_type?: string | null };
+type AdminOrder = Order & { cost: number; profit: number; user_id: string; username: string; first_name: string; delivery_mode?: string | null; input_label?: string | null; input_type?: string | null;
+  has_secret?: boolean; code_requested_at?: string | null; code_submitted_at?: string | null; has_code?: boolean; secret_wiped_at?: string | null };
 export type Stats = { users: number; users_day: number; revenue: number; profit: number; balances: number; revenue_day: number; pending_topups: number; open_orders: number; unread_chats: number };
 type Overview = { topups: AdminTopup[]; orders: AdminOrder[]; stats: Stats };
 
@@ -144,6 +145,7 @@ function Queue({ tab }: { tab: 'receipts' | 'orders' }) {
         <div className="card-row"><span className="t-sub">Закупка</span><span className="num">{tjs(act.cost)}</span></div>
         <div className="card-row"><span className="t-sub">Прибыль</span><span className="num" style={{ color: 'var(--success)' }}>{tjs(act.profit)}</span></div>
       </Card>
+      {(act.input_type === 'tg_login' || act.input_type === 'tiktok_login') && <LoginPanel order={act} />}
       {act.status === 'paid' && <Button variant="secondary" onClick={() => status(act.id, 'processing')}>Взял в работу</Button>}
       {act.kind === 'product' && <label className="field"><span className="t-caps">{act.delivery_mode === 'code' ? 'Код для покупателя (обязательно)' : 'Данные для покупателя (необязательно)'}</span>
         <textarea className="mini-input" style={{ height: 72, padding: 10 }} value={delivery} onChange={(e) => setDelivery(e.target.value)} /></label>}
@@ -152,6 +154,34 @@ function Queue({ tab }: { tab: 'receipts' | 'orders' }) {
     </Sheet>}
     {photo && <div className="photo-view" onClick={() => { URL.revokeObjectURL(photo); setPhoto(''); }}><img src={photo} alt="" /></div>}
   </>;
+}
+
+/* ---------- вход в аккаунт покупателя ---------- */
+type Secret = { login: string; password: string; code: string };
+/** Данные входа: открываются по кнопке (каждое открытие — в журнале), код запрашивается у покупателя через бот. */
+function LoginPanel({ order }: { order: AdminOrder }) {
+  const { t, toast } = useApp();
+  const [secret, setSecret] = useState<Secret | null>(null);
+  const [requested, setRequested] = useState(!!order.code_requested_at);
+  async function reveal() { try { setSecret(await api<Secret>(`/admin/orders/${order.id}/secret`, { body: {} })); } catch (error) { toast(errorText(t, error), 'error'); } }
+  async function requestCode() {
+    try { await api(`/admin/orders/${order.id}/request-code`, { body: {} }); setRequested(true); setSecret(null); toast('Покупателю пришла просьба ввести код'); }
+    catch (error) { toast(errorText(t, error), 'error'); }
+  }
+  return <Card tight>
+    <span className="t-headline">🔐 Вход в аккаунт · {order.input_type === 'tg_login' ? 'Telegram' : 'TikTok'}</span>
+    {secret ? <>
+      <div className="card-row"><span className="t-sub" style={{ flex: 'none' }}>Логин</span><span className="secret-box" style={{ flex: 1 }}>{secret.login}</span><CopyButton text={secret.login} /></div>
+      {secret.password && <div className="card-row"><span className="t-sub" style={{ flex: 'none' }}>Пароль</span><span className="secret-box" style={{ flex: 1 }}>{secret.password}</span><CopyButton text={secret.password} /></div>}
+      {secret.code ? <div className="card-row"><span className="t-sub" style={{ flex: 'none' }}>Код</span><span className="secret-box" style={{ flex: 1 }}>{secret.code}</span><CopyButton text={secret.code} /></div>
+        : <span className="t-foot">{requested ? 'Код ещё не пришёл — покупатель вводит его в заказе. Нажмите «Показать» ещё раз через минуту.' : 'Код не запрошен.'}</span>}
+    </> : <span className="t-sub">Логин: <b>{order.recipient}</b> · пароль {order.has_secret ? 'указан' : order.input_type === 'tg_login' ? 'не включён' : '—'} · код {order.has_code ? 'получен ✅' : requested ? 'запрошен ⏳' : 'не запрошен'}</span>}
+    <div className="btn-row">
+      <Button small variant="secondary" onClick={reveal}>{secret ? 'Обновить' : 'Показать данные'}</Button>
+      <Button small variant="secondary" onClick={requestCode}>{requested ? 'Запросить код снова' : 'Запросить код'}</Button>
+    </div>
+    <span className="t-foot">Пароль и код стираются сами, когда вы отметите заказ выполненным или отмените его (и в любом случае через 48 часов). Каждое открытие пишется в журнал.</span>
+  </Card>;
 }
 
 /* ---------- цены ---------- */

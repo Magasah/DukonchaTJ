@@ -505,3 +505,8 @@ button.row:active, a.row:active { background: var(--fill); }
 /* Прогресс (рассылка) */
 .progress { height: 8px; border-radius: 4px; background: var(--fill); overflow: hidden; }
 .progress b { display: block; height: 100%; background: var(--accent); border-radius: 4px; transition: width 400ms ease; }
+
+/* Товары «через вход»: пояснение о безопасности */
+.login-note { display: flex; gap: var(--s2); align-items: flex-start; padding: var(--s3); border-radius: 16px; background: var(--fill); color: var(--text-2); }
+.login-note svg { flex: none; color: var(--success); margin-top: 1px; }
+.otp-input::placeholder { letter-spacing: normal; font-size: 17px; font-weight: 400; }

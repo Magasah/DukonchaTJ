@@ -3,10 +3,11 @@ import { fill } from '../i18n';
 import { ReviewSheet, Stars } from './Trust';
 import { date, tjs } from '../lib/format';
 import { useQuery } from '../lib/hooks';
-import { openLink } from '../lib/telegram';
-import { Button, Card, CopyButton, Empty, ErrorState, Group, Icon, Row, Screen, Skeleton, Status, Tile, useApp } from '../ui';
+import { haptic, openLink } from '../lib/telegram';
+import { api } from '../lib/api';
+import { Button, Card, CopyButton, Empty, ErrorState, Group, Icon, Notice, Row, Screen, Skeleton, Status, Tile, errorText, useApp } from '../ui';
 
-export type Order = { id: number; kind: 'stars' | 'premium' | 'steam' | 'product'; units: number; recipient: string; title: string; price: number; status: 'paid' | 'processing' | 'done' | 'cancelled'; cancel_reason: string; created_at: string; updated_at: string; icon?: string | null; delivery?: string; redeem_url?: string | null; product_id?: number | null; my_rating?: number | null };
+export type Order = { id: number; kind: 'stars' | 'premium' | 'steam' | 'product'; units: number; recipient: string; title: string; price: number; status: 'paid' | 'processing' | 'done' | 'cancelled'; cancel_reason: string; created_at: string; updated_at: string; icon?: string | null; delivery?: string; redeem_url?: string | null; product_id?: number | null; my_rating?: number | null; input_type?: string | null; code_needed?: boolean; code_sent?: boolean };
 
 export const kindTile = (kind: Order['kind'], icon?: string | null) => kind === 'product' ? <img className="tile" src={icon || '/catalog/icons/telegram.webp'} alt="" style={{ objectFit: 'cover' }} /> : kind === 'stars' ? <Tile icon="star" tone="star" /> : kind === 'premium' ? <Tile icon="diamond" tone="premium" /> : <Tile img="/icons/steam.svg" tone="steam" />;
 
@@ -46,6 +47,9 @@ export function OrderDetail({ id }: { id: number }) {
       {o.status !== 'cancelled' && <div style={{ display: 'flex', gap: 6 }}>{steps.map((s, i) =>
         <span key={s} style={{ flex: 1, height: 4, borderRadius: 2, background: i <= reached ? (o.status === 'done' ? 'var(--success)' : 'var(--accent)') : 'var(--fill)' }} />)}</div>}
     </Card>
+    {o.code_needed && <LoginCode order={o} done={order.reload} />}
+    {!o.code_needed && (o.input_type === 'tg_login' || o.input_type === 'tiktok_login') && ['paid', 'processing'].includes(o.status) &&
+      <Notice icon="shield">{o.code_sent ? t.codeSent : t.loginWaiting}</Notice>}
     {o.delivery && <Card tight>
       <span className="t-caps">{t.yourCode}</span>
       <div className="delivery-box"><code>{o.delivery}</code><CopyButton text={o.delivery} /></div>
@@ -62,4 +66,26 @@ export function OrderDetail({ id }: { id: number }) {
     <Button variant="secondary" icon={<Icon name="support" />} href="#/support">{t.writeSupport}</Button>
     {rate && <ReviewSheet order={o} onClose={(sent) => { setRate(false); if (sent) void order.reload(); }} />}
   </Screen>;
+}
+
+/** Код входа (товары «через вход»): оператор запросил — покупатель вводит здесь, а не в переписке. */
+function LoginCode({ order, done }: { order: Order; done(): void }) {
+  const { t, toast } = useApp();
+  const [code, setCode] = useState('');
+  const app = order.input_type === 'tg_login' ? 'Telegram' : 'TikTok';
+  async function send() {
+    try { await api(`/orders/${order.id}/code`, { body: { code } }); haptic.ok(); setCode(''); toast(t.codeSent); done(); }
+    catch (error) { haptic.error(); toast((error as { code?: string }).code === 'code' ? t.errCode : errorText(t, error), 'error'); }
+  }
+  return <Card>
+    <div className="card-row" style={{ justifyContent: 'flex-start' }}>
+      <Tile icon="shield" tone="orange" size="lg" />
+      <div style={{ flex: 1 }}><div className="t-headline">{t.codeTitle}</div><div className="t-foot">{fill(t.codeText, { app })}</div></div>
+    </div>
+    <label className="field"><span className="field-box">
+      <input className="otp-input" value={code} inputMode="text" autoComplete="one-time-code" maxLength={12} autoFocus placeholder={t.codePh}
+        onChange={(e) => setCode(e.target.value.replace(/[^A-Za-z0-9]/g, '').slice(0, 12))} onKeyDown={(e) => { if (e.key === 'Enter' && code.length >= 4) void send(); }} />
+    </span></label>
+    <Button disabled={code.length < 4} onClick={send}>{t.sendCode}</Button>
+  </Card>;
 }

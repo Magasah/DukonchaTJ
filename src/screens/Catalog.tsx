@@ -7,7 +7,8 @@ import { Button, Card, Empty, ErrorState, Field, Group, Icon, Row, Screen, Skele
 import { Checkout } from './Checkout';
 
 /* ---------- типы и помощники ---------- */
-export type InputType = 'tg_username' | 'game_id' | 'tiktok' | 'steam_login' | 'install_id' | 'none';
+export type InputType = 'tg_username' | 'game_id' | 'tiktok' | 'steam_login' | 'install_id' | 'none' | 'tg_login' | 'tiktok_login';
+export const isLogin = (t: InputType) => t === 'tg_login' || t === 'tiktok_login';
 export type Category = {
   id: string; title: string; title_tj: string; subtitle: string; subtitle_tj: string; description: string; icon: string;
   layout: 'packages' | 'listings'; input_type: InputType; input_label: string; input_hint: string; delivery: 'manual' | 'code'; redeem_url: string;
@@ -22,8 +23,65 @@ const inputOk: Record<InputType, (v: string) => boolean> = {
   tiktok: (v) => /^@?[A-Za-z0-9_.]{2,24}$/.test(v.trim()),
   steam_login: (v) => /^[A-Za-z0-9_.-]{2,64}$/.test(v.trim()),
   install_id: (v) => /^[0-9a-fA-F]{32}$/.test(v.trim()),
+  tg_login: (v) => /^\+?\d{8,15}$/.test(v.replace(/[\s()-]/g, '')),
+  tiktok_login: (v) => /^[^\s@]{1,64}@[^\s@]{1,190}\.[a-z]{2,}$/i.test(v.trim()) || /^\+?\d{8,15}$/.test(v.replace(/[\s()-]/g, '')) || /^@?[A-Za-z0-9_.]{2,24}$/.test(v.trim()),
 };
-const clean = (type: InputType, v: string) => type === 'none' ? '' : v.trim().replace(/^@/, '');
+const clean = (type: InputType, v: string) => type === 'none' ? '' : type === 'tg_login' ? '+' + v.replace(/[\s()+-]/g, '') : type === 'tiktok_login' ? v.trim().replace(/^@/, '') : v.trim().replace(/^@/, '');
+
+/** Что вводит покупатель: получатель, а для товаров «через вход» — ещё пароль и согласие. */
+export type Recipient = { value: string; secret: string; consent: boolean };
+export const emptyRecipient: Recipient = { value: '', secret: '', consent: false };
+export function recipientValid(type: InputType, r: Recipient) {
+  if (!inputOk[type](r.value)) return false;
+  if (isLogin(type) && !r.consent) return false;
+  if (type === 'tiktok_login' && !r.secret) return false;
+  return r.secret.length <= 128;
+}
+/** Тело заказа и строка «Получатель» для окна подтверждения. */
+export function recipientPayload(type: InputType, r: Recipient) {
+  return { recipient: clean(type, r.value), ...(isLogin(type) ? { secret: r.secret } : {}) };
+}
+export function recipientShown(type: InputType, r: Recipient) {
+  if (type === 'none') return undefined;
+  return (type === 'tg_username' || type === 'tiktok' ? '@' : '') + clean(type, r.value);
+}
+
+/** Поле(я) получателя для любого типа товара. Ошибка — только после попытки купить. */
+export function RecipientInput({ type, label, hint, value, onChange, touched, aside }: {
+  type: InputType; label?: string; hint?: string; value: Recipient; onChange(r: Recipient): void; touched: boolean; aside?: ReactNode;
+}) {
+  const { t } = useApp();
+  const [show, setShow] = useState(false);
+  if (type === 'none') return null;
+  const set = (patch: Partial<Recipient>) => onChange({ ...value, ...patch });
+  const placeholder = type === 'game_id' ? '291757423' : type === 'install_id' ? t.installHint : type === 'tg_login' ? '+992 900 12 34 56'
+    : type === 'tiktok_login' ? t.tiktokLoginPh : type === 'steam_login' ? t.steamLoginPh : 'username';
+  const icon = type === 'game_id' || type === 'install_id' ? 'gamepad' : type === 'tg_login' ? 'user' : 'at';
+  const login = isLogin(type);
+  return <>
+    <Field label={label ?? (type === 'tg_login' ? t.tgLoginPhone : type === 'tiktok_login' ? t.tiktokLogin : '')} value={value.value} onChange={(v) => set({ value: v })}
+      inputMode={type === 'game_id' ? 'numeric' : type === 'tg_login' ? 'tel' : 'text'} prefix={<Icon name={icon} />} placeholder={placeholder} aside={aside}
+      error={touched && !inputOk[type](value.value) && t.inputError} hint={hint || undefined} />
+    {login && <>
+      <label className="field">
+        <span className="field-label"><span className="t-caps">{type === 'tg_login' ? t.tgCloudPassword : t.tiktokPassword}</span>
+          <button type="button" className="link-btn" onClick={() => setShow(!show)}>{show ? t.hide : t.show}</button></span>
+        <span className={'field-box' + (touched && type === 'tiktok_login' && !value.secret ? ' invalid' : '')}>
+          <span className="prefix"><Icon name="shield" /></span>
+          <input type={show ? 'text' : 'password'} value={value.secret} onChange={(e) => set({ secret: e.target.value })} maxLength={128}
+            autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false} placeholder={type === 'tg_login' ? t.tgCloudPasswordPh : ''} />
+        </span>
+        {touched && type === 'tiktok_login' && !value.secret ? <span className="field-error">{t.passwordRequired}</span>
+          : <span className="field-hint t-foot">{type === 'tg_login' ? t.tgCloudPasswordHint : t.tiktokPasswordHint}</span>}
+      </label>
+      <div className="login-note"><Icon name="shield" /><span className="t-foot">{t.loginNote}</span></div>
+      <button type="button" className="check-row" aria-pressed={value.consent} onClick={() => set({ consent: !value.consent })}>
+        <span className="checkbox">{value.consent && <Icon name="check" size={16} />}</span>
+        <span className="t-sub" style={{ color: touched && !value.consent ? 'var(--danger)' : 'var(--text)' }}>{t.loginConsent}</span>
+      </button>
+    </>}
+  </>;
+}
 const off = (price: number, was: number | null) => was && was > price ? Math.round((1 - price / was) * 100) : 0;
 
 export function useShop() { return useQuery<Shop>('/shop'); }
@@ -75,6 +133,11 @@ export function QuickBuy() {
   const [inputs, setInputs] = useStored<Record<string, string>>('qb-inputs', {});
   const input = inputs[tab] ?? '';
   const setInput = (v: string) => setInputs((prev) => ({ ...prev, [tab]: v }));
+  // Пароль — только в памяти (не в sessionStorage): свернули приложение — вводится заново.
+  const [secret, setSecret] = useState('');
+  const [consent, setConsent] = useState(false);
+  const rec: Recipient = { value: input, secret, consent };
+  const setRec = (r: Recipient) => { setInput(r.value); setSecret(r.secret); setConsent(r.consent); };
   const [pick, setPick] = useState<number | null>(null);
   const [touched, setTouched] = useState(false);
   const [open, setOpen] = useState(false);
@@ -90,7 +153,7 @@ export function QuickBuy() {
   const chosen = options.find((o) => o.key === pick) ?? options[0];
   const type: InputType = tab === 'stars' ? 'tg_username' : tab === 'steam' ? 'steam_login' : cat?.input_type ?? 'none';
   const label = tab === 'stars' ? t.username : tab === 'steam' ? t.steamLogin : cat?.input_label;
-  const valid = inputOk[type](input);
+  const valid = recipientValid(type, rec);
   const name = tab === 'stars' ? 'Telegram Stars' : tab === 'steam' ? 'Steam' : cat ? title(cat) : '';
   if (!shop.data && !services.data) return <Skeleton height={260} />;
   if (!tabs.length) return null;
@@ -105,10 +168,8 @@ export function QuickBuy() {
         <div className="t-headline">{name}{tab !== 'stars' && tab !== 'steam' && cat?.subtitle ? ` · ${title({ title: cat.subtitle, title_tj: cat.subtitle_tj })}` : ''}</div>
         <div className="badges"><span className="pill-badge"><Icon name={cat?.delivery === 'code' ? 'tag' : 'clock'} size={14} />{cat?.delivery === 'code' ? t.deliveryCode : t.deliveryManual}</span></div>
       </div>
-      {type !== 'none' && <Field label={label} value={input} onChange={setInput} inputMode={type === 'game_id' ? 'numeric' : 'text'}
-        prefix={<Icon name={type === 'game_id' || type === 'install_id' ? 'gamepad' : 'at'} />} placeholder={type === 'game_id' ? '291757423' : type === 'install_id' ? t.installHint : 'username'}
-        aside={tab === 'stars' && me.user.username ? <button type="button" className="link-btn" onClick={() => setInput(me.user.username)}>{t.forMe}</button> : undefined}
-        error={touched && !valid && t.inputError} hint={cat?.input_hint || undefined} />}
+      <RecipientInput type={type} label={isLogin(type) ? undefined : label} hint={cat?.input_hint} value={rec} onChange={setRec} touched={touched}
+        aside={tab === 'stars' && me.user.username ? <button type="button" className="link-btn" onClick={() => setInput(me.user.username)}>{t.forMe}</button> : undefined} />
       <div className="options">{options.map((o) =>
         <button key={o.key} type="button" className="option" aria-pressed={o.key === chosen?.key} onClick={() => { haptic.tap(); setPick(o.key); }}>
           <b>{o.label}</b>{o.sub && <small>{o.sub}</small>}<small>{tjs(o.price)}</small>
@@ -121,8 +182,8 @@ export function QuickBuy() {
     </Card>
     {open && chosen && <Checkout price={chosen.price} title={name} onClose={() => setOpen(false)}
       what={`${name} · ${typeof chosen.label === 'string' ? chosen.label : num(chosen.units)}`}
-      recipientText={type === 'none' ? undefined : (type === 'tg_username' || type === 'tiktok' ? '@' : '') + clean(type, input)}
-      body={chosen.productId ? { kind: 'product', productId: chosen.productId, recipient: clean(type, input) } : { kind: tab, units: chosen.units, recipient: clean(type, input) }} />}
+      recipientText={recipientShown(type, rec)} login={isLogin(type)}
+      body={chosen.productId ? { kind: 'product', productId: chosen.productId, ...recipientPayload(type, rec) } : { kind: tab, units: chosen.units, recipient: clean(type, input) }} />}
   </section>;
 }
 
@@ -182,6 +243,10 @@ function PackagesBuy({ cat, items, grouped }: { cat: Category; items: ShopItem[]
   const [region, setRegion] = useState(regions[0] ?? '');
   const [pick, setPick] = useState<number | null>(null);
   const [input, setInput] = useStored('cat-input-' + cat.id, '');
+  const [secret, setSecret] = useState('');
+  const [consent, setConsent] = useState(false);
+  const rec: Recipient = { value: input, secret, consent };
+  const setRec = (r: Recipient) => { setInput(r.value); setSecret(r.secret); setConsent(r.consent); };
   const [touched, setTouched] = useState(false);
   const [open, setOpen] = useState(false);
   const visible = items.filter((i) => i.region === region);
@@ -193,22 +258,21 @@ function PackagesBuy({ cat, items, grouped }: { cat: Category; items: ShopItem[]
       </button>)}
     </div>;
   const chosen = visible.find((i) => i.id === pick) ?? null;
-  const valid = inputOk[cat.input_type](input);
+  const valid = recipientValid(cat.input_type, rec);
   return <>
     {regions.length > 1 && <div className="chips">{regions.map((r) => <button key={r} type="button" className="chip" aria-pressed={r === region} onClick={() => { setRegion(r); setPick(null); }}>{r || t.all}</button>)}</div>}
     {grouped ? sections.map((sec) => <section key={sec} className="group">{sec && <div className="group-header t-caps">{sec}</div>}{grid(visible.filter((i) => (i.section ?? '') === sec))}</section>) : grid(visible)}
     <div className="buy-bar">
       <Card tight>
-        {cat.input_type !== 'none' && <Field label={cat.input_label} value={input} onChange={setInput} inputMode={cat.input_type === 'game_id' ? 'numeric' : 'text'}
-          prefix={<Icon name={cat.input_type === 'game_id' || cat.input_type === 'install_id' ? 'gamepad' : 'at'} />} error={touched && !valid && t.inputError} hint={cat.input_hint || undefined} />}
+        <RecipientInput type={cat.input_type} label={isLogin(cat.input_type) ? undefined : cat.input_label} hint={cat.input_hint} value={rec} onChange={setRec} touched={touched} />
         <Button disabled={!chosen} onClick={() => { setTouched(true); if (valid && chosen) setOpen(true); else haptic.error(); }}>
           {chosen ? fill(t.buyFor, { price: tjs(chosen.price) }) : t.choosePackage}</Button>
       </Card>
     </div>
     {open && chosen && <Checkout price={chosen.price} title={title(cat)} onClose={() => setOpen(false)}
       what={`${title(cat)} · ${chosen.units ? num(chosen.units) : title(chosen)}${chosen.region ? ' · ' + chosen.region : ''}`}
-      recipientText={cat.input_type === 'none' ? undefined : (cat.input_type === 'tg_username' || cat.input_type === 'tiktok' ? '@' : '') + clean(cat.input_type, input)}
-      body={{ kind: 'product', productId: chosen.id, recipient: clean(cat.input_type, input) }} />}
+      recipientText={recipientShown(cat.input_type, rec)} login={isLogin(cat.input_type)}
+      body={{ kind: 'product', productId: chosen.id, ...recipientPayload(cat.input_type, rec) }} />}
   </>;
 }
 
@@ -228,6 +292,10 @@ export function ProductScreen({ id }: { id: number }) {
   const { t, lang } = useApp();
   const data = useQuery<ProductFull>('/shop/products/' + id);
   const [input, setInput] = useStored('product-input-' + id, '');
+  const [secret, setSecret] = useState('');
+  const [consent, setConsent] = useState(false);
+  const rec: Recipient = { value: input, secret, consent };
+  const setRec = (r: Recipient) => { setInput(r.value); setSecret(r.secret); setConsent(r.consent); };
   const [touched, setTouched] = useState(false);
   const [open, setOpen] = useState(false);
   const [slide, setSlide] = useState(0);
@@ -236,7 +304,7 @@ export function ProductScreen({ id }: { id: number }) {
   if (data.error && !data.data) return <Screen back="" tabs={false}>{data.error.status === 404 ? <Empty icon="bag" title={t.soldOut} action={<Button small href="#/">{t.toShop}</Button>} /> : <ErrorState error={data.error} retry={data.reload} />}</Screen>;
   if (!data.data) return <Screen back="" tabs={false}><Skeleton height={340} /><Skeleton height={200} /></Screen>;
   const p = data.data, cat = p.category;
-  const valid = inputOk[cat.input_type](input);
+  const valid = recipientValid(cat.input_type, rec);
   const desc = lang === 'tj' && p.description_tj ? p.description_tj : p.description;
   return <Screen back={'c/' + cat.id} tabs={false}>
     <div className="gallery">
@@ -257,12 +325,11 @@ export function ProductScreen({ id }: { id: number }) {
     </Group>
     {desc && <Group header={t.description}><div style={{ padding: 16 }}><Rich text={desc} /></div></Group>}
     <Card tight>
-      {cat.input_type !== 'none' && <Field label={cat.input_label} value={input} onChange={setInput} inputMode={cat.input_type === 'game_id' ? 'numeric' : 'text'}
-        prefix={<Icon name={cat.input_type === 'game_id' ? 'gamepad' : 'at'} />} error={touched && !valid && t.inputError} hint={cat.input_hint || undefined} />}
+      <RecipientInput type={cat.input_type} label={isLogin(cat.input_type) ? undefined : cat.input_label} hint={cat.input_hint} value={rec} onChange={setRec} touched={touched} />
       <Button onClick={() => { setTouched(true); if (valid) setOpen(true); else haptic.error(); }}>{fill(t.buyFor, { price: tjs(p.price) })}</Button>
     </Card>
     {open && <Checkout price={p.price} title={title(cat)} onClose={() => setOpen(false)} what={title(p)}
-      recipientText={cat.input_type === 'none' ? undefined : (cat.input_type === 'tg_username' ? '@' : '') + clean(cat.input_type, input)}
-      body={{ kind: 'product', productId: p.id, recipient: clean(cat.input_type, input) }} />}
+      recipientText={recipientShown(cat.input_type, rec)} login={isLogin(cat.input_type)}
+      body={{ kind: 'product', productId: p.id, ...recipientPayload(cat.input_type, rec) }} />}
   </Screen>;
 }

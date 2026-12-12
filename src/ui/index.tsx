@@ -79,7 +79,7 @@ export const Card = ({ children, tight }: { children: ReactNode; tight?: boolean
 /* ---------- ввод ---------- */
 type FieldProps = {
   label?: ReactNode; aside?: ReactNode; prefix?: ReactNode; value: string; onChange(v: string): void; placeholder?: string;
-  inputMode?: 'text' | 'numeric' | 'decimal'; error?: string | false; hint?: ReactNode; autoFocus?: boolean; name?: string;
+  inputMode?: 'text' | 'numeric' | 'decimal' | 'tel' | 'email'; error?: string | false; hint?: ReactNode; autoFocus?: boolean; name?: string;
 };
 export function Field({ label, aside, prefix, value, onChange, placeholder, inputMode = 'text', error, hint, autoFocus, name }: FieldProps) {
   return <label className="field">

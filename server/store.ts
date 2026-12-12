@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import type { Db, Tx } from './db.ts';
 import { tx } from './db.ts';
 import { defaultPricing, quote, type Kind, type Pricing } from './pricing.ts';
-import { cleanInput, lockProductForOrder } from './catalog.ts';
+import { cleanInput, cleanSecret, lockProductForOrder, loginTypes } from './catalog.ts';
+import { open as openBox, seal } from './secretbox.ts';
 
 export class AppError extends Error {
   readonly status: number;
@@ -178,7 +179,10 @@ export async function reviewTopup(db: Db, topupId: string, adminId: string, deci
 const orderFields = `id, kind, units, recipient, title, price, status, cancel_reason, created_at, updated_at, product_id, category_id, delivery,
   (SELECT icon FROM categories c WHERE c.id = orders.category_id) AS icon,
   (SELECT redeem_url FROM categories c WHERE c.id = orders.category_id) AS redeem_url,
-  (SELECT rating FROM reviews r WHERE r.order_id = orders.id) AS my_rating`;
+  (SELECT rating FROM reviews r WHERE r.order_id = orders.id) AS my_rating,
+  (SELECT input_type FROM categories c WHERE c.id = orders.category_id) AS input_type,
+  (code_requested_at IS NOT NULL AND code_submitted_at IS NULL AND status IN ('paid','processing') AND secret_wiped_at IS NULL) AS code_needed,
+  (code_submitted_at IS NOT NULL) AS code_sent`;
 const titles: Record<Kind, (n: number) => string> = {
   stars: (n) => `${n.toLocaleString('ru-RU')} Telegram Stars`,
   premium: (n) => `Telegram Premium · ${n} мес.`,
@@ -193,7 +197,7 @@ export function cleanRecipient(kind: Kind, raw: unknown): string | null {
 }
 
 /** Создание заказа = списание с баланса в одной транзакции. Цена считается на сервере. */
-export async function createOrder(db: Db, userId: string, input: { kind: unknown; units: unknown; recipient: unknown; requestKey: string; expectedPrice?: unknown; productId?: unknown }) {
+export async function createOrder(db: Db, userId: string, input: { kind: unknown; units: unknown; recipient: unknown; requestKey: string; expectedPrice?: unknown; productId?: unknown; secret?: unknown }) {
   if (input.kind === 'product') return createProductOrder(db, userId, input);
   const kind = input.kind as Kind;
   if (!['stars', 'premium', 'steam'].includes(kind)) throw new AppError(400, 'kind');
@@ -221,7 +225,7 @@ export async function createOrder(db: Db, userId: string, input: { kind: unknown
 }
 
 /** Заказ товара каталога: остаток уменьшается в той же транзакции, что и списание денег. */
-async function createProductOrder(db: Db, userId: string, input: { recipient: unknown; requestKey: string; expectedPrice?: unknown; productId?: unknown }) {
+async function createProductOrder(db: Db, userId: string, input: { recipient: unknown; requestKey: string; expectedPrice?: unknown; productId?: unknown; secret?: unknown }) {
   const productId = Number.isSafeInteger(input.productId) ? input.productId as number : 0;
   return tx(db, async (client) => {
     await lockUser(client, userId);
@@ -230,6 +234,10 @@ async function createProductOrder(db: Db, userId: string, input: { recipient: un
     const { product, category, price } = await lockProductForOrder(client, productId);
     const recipient = cleanInput(category.input_type, input.recipient);
     if (recipient === null) throw new AppError(400, 'recipient');
+    // «Через вход»: пароль сразу шифруем, в открытом виде он нигде не хранится и не логируется.
+    const secret = cleanSecret(category.input_type, input.secret);
+    if (secret === null) throw new AppError(400, 'secret');
+    const secretBox = loginTypes.includes(category.input_type) && secret ? seal(secret, 'order-secret') : null;
     if (input.expectedPrice !== undefined && input.expectedPrice !== price.price) throw new AppError(409, 'price', { price: price.price });
     const have = await balance(client, userId);
     if (have < price.price) throw new AppError(402, 'balance', { price: price.price, balance: have, missing: price.price - have });
@@ -237,10 +245,10 @@ async function createProductOrder(db: Db, userId: string, input: { recipient: un
     await client.query('UPDATE products SET stock = CASE WHEN stock IS NULL THEN NULL ELSE stock - 1 END, sold = sold + 1 WHERE id=$1', [product.id]);
     const pricing = await getPricing(client);
     const { rows } = await client.query(
-      `INSERT INTO orders (user_id, kind, units, recipient, title, price, cost, bank_fee, profit, pricing_version, status, request_key, product_id, category_id, restock)
-       VALUES ($1,'product',$2,$3,$4,$5,$6,$7,$8,$9,'paid',$10,$11,$12,$13) RETURNING id`,
+      `INSERT INTO orders (user_id, kind, units, recipient, title, price, cost, bank_fee, profit, pricing_version, status, request_key, product_id, category_id, restock, secret_box)
+       VALUES ($1,'product',$2,$3,$4,$5,$6,$7,$8,$9,'paid',$10,$11,$12,$13,$14) RETURNING id`,
       [userId, product.units ?? 1, recipient, `${category.title} · ${product.title}`, price.price, price.cost, price.bankFee, price.profit, pricing.version,
-        input.requestKey, product.id, category.id, restock]);
+        input.requestKey, product.id, category.id, restock, secretBox]);
     await client.query("INSERT INTO ledger (user_id, amount, kind, order_id) VALUES ($1,$2,'order',$3)", [userId, -price.price, rows[0].id]);
     const order = (await client.query(`SELECT ${orderFields} FROM orders WHERE id=$1`, [rows[0].id])).rows[0];
     return { order, replay: false };
@@ -264,6 +272,8 @@ export async function setOrderStatus(db: Db, orderId: number, adminId: string, s
     }
     await client.query('UPDATE orders SET status=$2, cancel_reason=$3, handled_by=$4, delivery=$5, updated_at=now() WHERE id=$1',
       [orderId, status, status === 'cancelled' ? reason.slice(0, 300) : order.cancel_reason, adminId, status === 'done' && delivery ? delivery.slice(0, 2000) : order.delivery]);
+    // Заказ закрыт — данные входа больше не нужны: стираем пароль и код.
+    if (status === 'done' || status === 'cancelled') await wipeLogin(client, orderId);
     // Штучный товар возвращается на склад, если заказ отменили.
     if (status === 'cancelled' && order.restock) await client.query('UPDATE products SET stock = stock + 1, sold = GREATEST(sold - 1, 0) WHERE id=$1 AND stock IS NOT NULL', [order.product_id]);
     if (status === 'cancelled') {
@@ -305,3 +315,52 @@ export async function userTopups(db: Db, userId: string) {
 }
 
 export { topupFields, orderFields };
+
+/* ---------- товары «через вход»: код и пароль ---------- */
+async function wipeLogin(q: Db | Tx, orderId: number) {
+  await q.query('UPDATE orders SET secret_box=NULL, code_box=NULL, secret_wiped_at=now() WHERE id=$1 AND (secret_box IS NOT NULL OR code_box IS NOT NULL OR secret_wiped_at IS NULL)', [orderId]);
+}
+
+/** Стереть данные входа у всех заказов старше 48 часов — даже если заказ забыли закрыть. */
+export async function wipeOldLogins(db: Db) {
+  const { rowCount } = await db.query("UPDATE orders SET secret_box=NULL, code_box=NULL, secret_wiped_at=now() WHERE (secret_box IS NOT NULL OR code_box IS NOT NULL) AND created_at < now() - interval '48 hours'");
+  return rowCount ?? 0;
+}
+
+async function loginOrder(q: Db | Tx, orderId: number) {
+  const o = (await q.query(`SELECT o.*, c.input_type FROM orders o LEFT JOIN categories c ON c.id=o.category_id WHERE o.id=$1`, [orderId])).rows[0];
+  if (!o) throw new AppError(404, 'missing');
+  if (!loginTypes.includes(o.input_type)) throw new AppError(400, 'not_login');
+  return o;
+}
+
+/** Оператор: «Запросить код» — покупателю придёт уведомление ввести код из Telegram/TikTok. */
+export async function requestLoginCode(db: Db, orderId: number) {
+  const o = await loginOrder(db, orderId);
+  if (!['paid', 'processing'].includes(o.status) || o.secret_wiped_at) throw new AppError(409, 'state');
+  await db.query('UPDATE orders SET code_requested_at=now(), code_submitted_at=NULL, code_box=NULL WHERE id=$1', [orderId]);
+  return { userId: o.user_id as string };
+}
+
+/** Покупатель вводит код. Только свой заказ, только когда код запрошен. */
+export async function submitLoginCode(db: Db, userId: string, orderId: number, raw: unknown) {
+  const code = typeof raw === 'string' ? raw.replace(/[\s-]/g, '') : '';
+  if (!/^[A-Za-z0-9]{4,12}$/.test(code)) throw new AppError(400, 'code');
+  const { rowCount } = await db.query(
+    `UPDATE orders SET code_box=$3, code_submitted_at=now()
+     WHERE id=$1 AND user_id=$2 AND code_requested_at IS NOT NULL AND status IN ('paid','processing') AND secret_wiped_at IS NULL`,
+    [orderId, userId, seal(code, 'order-code')]);
+  if (!rowCount) throw new AppError(404, 'missing');
+  return code;
+}
+
+/** Оператор открывает данные входа (каждое открытие пишется в журнал админа). */
+export async function revealLogin(db: Db, orderId: number) {
+  const o = await loginOrder(db, orderId);
+  return {
+    login: o.recipient as string,
+    password: o.secret_box ? openBox(o.secret_box, 'order-secret').toString('utf8') : '',
+    code: o.code_box ? openBox(o.code_box, 'order-code').toString('utf8') : '',
+    wiped: !!o.secret_wiped_at && o.status !== 'paid' && o.status !== 'processing',
+  };
+}

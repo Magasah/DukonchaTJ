@@ -9,8 +9,8 @@ import { Button, Notice, Sheet, errorText, useApp } from '../ui';
  * Подтверждение покупки для любого товара: Stars/Premium/Steam или товар каталога.
  * Ключ запроса хранится в sessionStorage — повторное нажатие после сворачивания не создаст второй заказ.
  */
-export function Checkout({ body, what, recipientText, price: initialPrice, title, onClose }: {
-  body: Record<string, unknown>; what: string; recipientText?: string; price: number; title: string; onClose(): void;
+export function Checkout({ body, what, recipientText, price: initialPrice, title, onClose, login }: {
+  body: Record<string, unknown>; what: string; recipientText?: string; price: number; title: string; onClose(): void; login?: boolean;
 }) {
   const { t, me, reloadMe, toast } = useApp();
   const [price, setPrice] = useState(initialPrice);
@@ -20,7 +20,8 @@ export function Checkout({ body, what, recipientText, price: initialPrice, title
   useEffect(() => { reloadMe(); }, [reloadMe]);
 
   async function pay() {
-    const sig = JSON.stringify(body);
+    const { secret: _secret, ...visible } = body;   // пароль не попадает в sessionStorage (ключ повтора строится без него)
+    const sig = JSON.stringify(visible);
     const requestKey = pending.sig === sig ? pending.key : newKey();
     setPending({ sig, key: requestKey });
     try {
@@ -43,6 +44,7 @@ export function Checkout({ body, what, recipientText, price: initialPrice, title
       <div className="summary">
         <div className="line"><span className="muted">{t.product}</span><span>{what}</span></div>
         {recipientText && <div className="line"><span className="muted">{t.recipient}</span><span>{recipientText}</span></div>}
+        {login && <div className="line"><span className="muted">🔐</span><span>{t.loginSecured}</span></div>}
         <div className="line"><span className="muted">{t.balance}</span><span>{tjs(me.balance)}</span></div>
         <div className="line total"><span>{t.price}</span><span>{tjs(price)}</span></div>
         {!missing && <div className="line"><span className="muted">{t.balanceAfter}</span><span>{tjs(me.balance - price)}</span></div>}

@@ -3,7 +3,9 @@ import type { Db, Tx } from './db.ts';
 import { productPrice, type Pricing } from './pricing.ts';
 import { AppError, getPricing } from './store.ts';
 
-export type InputType = 'tg_username' | 'game_id' | 'tiktok' | 'steam_login' | 'install_id' | 'none';
+export type InputType = 'tg_username' | 'game_id' | 'tiktok' | 'steam_login' | 'install_id' | 'none' | 'tg_login' | 'tiktok_login';
+/** Товары «через вход»: продавец входит в аккаунт покупателя. */
+export const loginTypes: InputType[] = ['tg_login', 'tiktok_login'];
 export type Category = {
   id: string; title: string; title_tj: string; subtitle: string; subtitle_tj: string; description: string; icon: string;
   layout: 'packages' | 'listings'; input_type: InputType; input_label: string; input_hint: string;
@@ -25,7 +27,25 @@ export function cleanInput(type: InputType, raw: unknown): string | null {
   if (type === 'tiktok') return /^[A-Za-z0-9_.]{2,24}$/.test(v) ? v : null;
   if (type === 'steam_login') return /^[A-Za-z0-9_.-]{2,64}$/.test(v) ? v : null;
   if (type === 'install_id') return /^[0-9a-fA-F]{32}$/.test(v) ? v.toLowerCase() : null;
+  // Вход в Telegram — по номеру телефона: +992 900 12 34 56 → +992900123456 (8–15 цифр, любая страна).
+  if (type === 'tg_login') { const d = raw.replace(/[\s()-]/g, ''); return /^\+?\d{8,15}$/.test(d) ? '+' + d.replace(/^\+/, '') : null; }
+  // Вход в TikTok — почта, телефон или username.
+  if (type === 'tiktok_login') {
+    const t = raw.trim();
+    if (/^[^\s@]{1,64}@[^\s@]{1,190}\.[a-z]{2,}$/i.test(t)) return t.toLowerCase();
+    if (/^\+?[\d\s()-]{8,20}$/.test(t)) { const d = t.replace(/[\s()-]/g, ''); return /^\+?\d{8,15}$/.test(d) ? '+' + d.replace(/^\+/, '') : null; }
+    return /^@?[A-Za-z0-9_.]{2,24}$/.test(t) ? t.replace(/^@/, '') : null;
+  }
   return null;
+}
+
+/** Пароль для входа: TikTok — обязателен, Telegram — облачный пароль, только если включён. */
+export function cleanSecret(type: InputType, raw: unknown): string | null {
+  if (!loginTypes.includes(type)) return '';
+  const v = typeof raw === 'string' ? raw : '';
+  if (v.length > 128 || /[\u0000-\u001f]/.test(v)) return null;
+  if (type === 'tiktok_login') return v.length >= 1 ? v : null;
+  return v;   // tg_login: пусто — облачного пароля нет
 }
 
 const priced = (pricing: Pricing, cat: Category, p: Product) => productPrice(pricing, p, cat.markup_bps);
@@ -104,7 +124,7 @@ export async function saveCategory(db: Db, id: string, b: Record<string, unknown
     redeem_url: text(b.redeem_url, 200),
   };
   if (!/^[a-z0-9-]{2,32}$/.test(id) || Object.values(fields).some((v) => v === null) || !fields.title ||
-      !['packages', 'listings'].includes(String(b.layout)) || !['tg_username', 'game_id', 'tiktok', 'steam_login', 'install_id', 'none'].includes(String(b.input_type)) ||
+      !['packages', 'listings'].includes(String(b.layout)) || !['tg_username', 'game_id', 'tiktok', 'steam_login', 'install_id', 'none', 'tg_login', 'tiktok_login'].includes(String(b.input_type)) ||
       !['manual', 'code'].includes(String(b.delivery)) || optInt(b.markup_bps, 0, 50_000) == null || !Number.isSafeInteger(b.position) || typeof b.active !== 'boolean')
     throw new AppError(400, 'invalid');
   if (fields.icon && !imagePath.test(fields.icon!)) throw new AppError(400, 'image');
