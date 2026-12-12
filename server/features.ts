@@ -94,7 +94,7 @@ export async function saveMedia(db: Db, content: Buffer, mime: string) {
 }
 
 /* ---------- поддержка ---------- */
-const messageFields = 'id, author, text, source, has_photo, created_at';
+const messageFields = 'id, author, text, source, has_photo, (photo IS NOT NULL) AS image, created_at';
 
 export async function myTicket(db: Db, userId: string) {
   const ticket = (await db.query("SELECT id, status, created_at, unread_admin FROM support_tickets WHERE user_id=$1 ORDER BY (status='open') DESC, id DESC LIMIT 1", [userId])).rows[0];
@@ -104,9 +104,14 @@ export async function myTicket(db: Db, userId: string) {
   return { ...ticket, messages };
 }
 
+/** Фото из чата: автору чата — всегда, админу — только после 2FA (проверка в app.ts). */
+export async function supportPhoto(db: Db, messageId: number) {
+  return (await db.query('SELECT m.photo, t.user_id FROM support_messages m JOIN support_tickets t ON t.id=m.ticket_id WHERE m.id=$1 AND m.photo IS NOT NULL', [messageId])).rows[0] as { photo: Buffer; user_id: string } | undefined;
+}
+
 /** Сообщение пользователя оператору. Открывает чат, если его нет. Возвращает, нужно ли звать админа. */
-export async function userMessage(db: Db, userId: string, text: string, requestKey: string, transcript: string[] = [], source: 'app' | 'telegram' = 'app', hasPhoto = false) {
-  const clean = text.trim().slice(0, 2000);
+export async function userMessage(db: Db, userId: string, text: string, requestKey: string, transcript: string[] = [], source: 'app' | 'telegram' = 'app', hasPhoto = false, photo?: Buffer) {
+  const clean = text.trim().slice(0, 2000) || (photo ? '📷' : '');
   if (!clean) throw new AppError(400, 'text');
   return tx(db, async (client) => {
     await client.query('SELECT 1 FROM users WHERE id=$1 FOR UPDATE', [userId]);
@@ -120,11 +125,11 @@ export async function userMessage(db: Db, userId: string, text: string, requestK
       }
     }
     const inserted = await client.query(
-      `INSERT INTO support_messages (ticket_id, author, text, request_key, source, has_photo) VALUES ($1,'user',$2,$3,$4,$5) ON CONFLICT DO NOTHING RETURNING id`, [ticket.id, clean, requestKey, source, hasPhoto]);
-    if (!inserted.rowCount) return { ticketId: ticket.id as number, notify: false, fresh: false };
+      `INSERT INTO support_messages (ticket_id, author, text, request_key, source, has_photo, photo) VALUES ($1,'user',$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING RETURNING id`, [ticket.id, clean, requestKey, source, hasPhoto || !!photo, photo ?? null]);
+    if (!inserted.rowCount) return { ticketId: ticket.id as number, notify: false, fresh: false, messageId: 0 };
     await client.query('UPDATE support_tickets SET unread_admin=unread_admin+1, updated_at=now() WHERE id=$1', [ticket.id]);
     // Админу пишем при новом чате и когда он уже прочитал прошлое (не спамим на каждое сообщение).
-    return { ticketId: ticket.id as number, notify: fresh || ticket.unread_admin === 0, fresh };
+    return { ticketId: ticket.id as number, notify: fresh || ticket.unread_admin === 0, fresh, messageId: inserted.rows[0].id as number };
   });
 }
 
@@ -140,7 +145,7 @@ export async function closeTicket(db: Db, ticketId: number, by: string, asAdmin:
 export async function adminTickets(db: Db) {
   return (await db.query(
     `SELECT t.id, t.status, t.unread_admin, t.updated_at, t.user_id, u.first_name, u.username,
-       (SELECT text FROM support_messages m WHERE m.ticket_id=t.id ORDER BY id DESC LIMIT 1) AS last_text
+       (SELECT CASE WHEN m.photo IS NOT NULL THEN '📷 Фото' ELSE text END FROM support_messages m WHERE m.ticket_id=t.id ORDER BY id DESC LIMIT 1) AS last_text
      FROM support_tickets t JOIN users u ON u.id=t.user_id
      ORDER BY (t.status='open') DESC, t.updated_at DESC LIMIT 100`)).rows;
 }

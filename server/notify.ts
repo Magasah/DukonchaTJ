@@ -4,7 +4,8 @@ export type Notifier = {
   topupReviewed(topupId: string): Promise<void>;
   orderCreated(orderId: number): Promise<void>;
   orderUpdated(orderId: number): Promise<void>;
-  supportMessage(ticketId: number, text: string): Promise<void>;   // админу: новый вопрос
+  supportMessage(ticketId: number, text: string): Promise<void>;
+  supportPhoto(ticketId: number, webp: Buffer): Promise<void>;   // админу: фото из чата приложения   // админу: новый вопрос
   supportReply(userId: string, text: string): Promise<void>;        // пользователю: ответ оператора
   balanceAdjusted(userId: string, amount: number, note: string): Promise<void>;
   reviewCreated(reviewId: number): Promise<void>;
@@ -21,6 +22,7 @@ export const logNotifier: Notifier = {
   async orderCreated(id) { console.log('[notify] order created', id); },
   async orderUpdated(id) { console.log('[notify] order updated', id); },
   async supportMessage(id) { console.log('[notify] support message in ticket', id); },
+  async supportPhoto(id) { console.log('[notify] support photo in ticket', id); },
   async supportReply(userId) { console.log('[notify] support reply to', userId); },
   async balanceAdjusted(userId, amount) { console.log('[notify] balance adjusted', userId, amount); },
   async reviewCreated(id) { console.log('[notify] review', id); },

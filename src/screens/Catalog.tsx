@@ -3,7 +3,8 @@ import { fill } from '../i18n';
 import { num, rub, tjs } from '../lib/format';
 import { useQuery, useStored } from '../lib/hooks';
 import { haptic } from '../lib/telegram';
-import { Button, Card, Empty, ErrorState, Field, Group, Icon, Row, Screen, Skeleton, useApp } from '../ui';
+import { Button, Card, Empty, ErrorState, Field, Group, Icon, Row, Screen, Sheet, Skeleton, useApp } from '../ui';
+import { Lightbox } from '../ui/Lightbox';
 import { Checkout } from './Checkout';
 
 /* ---------- типы и помощники ---------- */
@@ -82,6 +83,44 @@ export function RecipientInput({ type, label, hint, value, onChange, touched, as
     </>}
   </>;
 }
+/** Категория Premium «через вход» показывается внутри экрана Premium, а не отдельной плиткой. */
+export const PREMIUM_LOGIN = 'tg-premium-login';
+
+/**
+ * Покупка в два шага: сначала товар выбран на экране, потом лист «Данные для заказа» (получатель, для входа — пароль и согласие),
+ * потом подтверждение с балансом. Поля не мешают выбирать товар. Получатель запоминается (sessionStorage), пароль — только в памяти.
+ */
+export function BuyFlow({ type, label, hint, storeKey, what, price, title, body, onClose, forMe, note }: {
+  type: InputType; label?: string; hint?: string; storeKey: string; what: string; price: number; title: string;
+  body(r: Recipient): Record<string, unknown>; onClose(): void; forMe?: string; note?: ReactNode;
+}) {
+  const { t } = useApp();
+  const [value, setValue] = useStored(storeKey, '');
+  const [secret, setSecret] = useState('');
+  const [consent, setConsent] = useState(false);
+  const rec: Recipient = { value, secret, consent };
+  const [touched, setTouched] = useState(false);
+  const [confirm, setConfirm] = useState(type === 'none');
+  if (confirm) return <Checkout price={price} title={title} what={what} onClose={onClose}
+    recipientText={recipientShown(type, rec)} login={isLogin(type)} body={body(rec)} />;
+  const next = () => { setTouched(true); if (recipientValid(type, rec)) { haptic.tap(); setConfirm(true); } else haptic.error(); };
+  return <Sheet title={t.orderData} onClose={onClose}>
+    <div className="card">
+      <div className="summary">
+        <div className="line"><span className="muted">{t.product}</span><span>{what}</span></div>
+        <div className="line total"><span>{t.price}</span><span>{tjs(price)}</span></div>
+      </div>
+    </div>
+    {note}
+    <Card tight>
+      <RecipientInput type={type} label={isLogin(type) ? undefined : label} hint={hint} touched={touched}
+        value={rec} onChange={(r) => { setValue(r.value); setSecret(r.secret); setConsent(r.consent); }}
+        aside={forMe ? <button type="button" className="link-btn" onClick={() => setValue(forMe)}>{t.forMe}</button> : undefined} />
+    </Card>
+    <Button onClick={next}>{t.next}</Button>
+  </Sheet>;
+}
+
 const off = (price: number, was: number | null) => was && was > price ? Math.round((1 - price / was) * 100) : 0;
 
 export function useShop() { return useQuery<Shop>('/shop'); }
@@ -108,7 +147,7 @@ export function CategoryStrip() {
     { href: '#/stars', icon: '/catalog/icons/telegram.webp', label: 'Telegram' },
     { href: '#/steam', icon: '/catalog/icons/steam.webp', label: 'Steam' },
   ];
-  const cats = shop.data?.categories ?? [];
+  const cats = (shop.data?.categories ?? []).filter((c) => c.id !== PREMIUM_LOGIN);
   return <section className="group">
     <div className="group-header t-caps">{t.games}</div>
     <div className="strip">
@@ -127,21 +166,12 @@ export function QuickBuy() {
   const shop = useShop();
   const services = useQuery<StarsCatalog>('/catalog');
   const title = useTitle();
-  const packCats = (shop.data?.categories ?? []).filter((c) => c.layout === 'packages');
+  const packCats = (shop.data?.categories ?? []).filter((c) => c.layout === 'packages' && c.id !== PREMIUM_LOGIN);
   const tabs = [{ id: 'stars', icon: '/catalog/icons/telegram.webp' }, { id: 'steam', icon: '/catalog/icons/steam.webp' }, ...packCats.map((c) => ({ id: c.id, icon: c.icon }))];
   const [tab, setTab] = useStored('qb-tab', 'stars');
-  const [inputs, setInputs] = useStored<Record<string, string>>('qb-inputs', {});
-  const input = inputs[tab] ?? '';
-  const setInput = (v: string) => setInputs((prev) => ({ ...prev, [tab]: v }));
-  // Пароль — только в памяти (не в sessionStorage): свернули приложение — вводится заново.
-  const [secret, setSecret] = useState('');
-  const [consent, setConsent] = useState(false);
-  const rec: Recipient = { value: input, secret, consent };
-  const setRec = (r: Recipient) => { setInput(r.value); setSecret(r.secret); setConsent(r.consent); };
   const [pick, setPick] = useState<number | null>(null);
-  const [touched, setTouched] = useState(false);
   const [open, setOpen] = useState(false);
-  useEffect(() => { setPick(null); setTouched(false); }, [tab]);
+  useEffect(() => { setPick(null); }, [tab]);
 
   const cat = packCats.find((c) => c.id === tab);
   type Opt = { key: number; label: ReactNode; sub?: string; price: number; was: number | null; productId?: number; units: number };
@@ -153,7 +183,6 @@ export function QuickBuy() {
   const chosen = options.find((o) => o.key === pick) ?? options[0];
   const type: InputType = tab === 'stars' ? 'tg_username' : tab === 'steam' ? 'steam_login' : cat?.input_type ?? 'none';
   const label = tab === 'stars' ? t.username : tab === 'steam' ? t.steamLogin : cat?.input_label;
-  const valid = recipientValid(type, rec);
   const name = tab === 'stars' ? 'Telegram Stars' : tab === 'steam' ? 'Steam' : cat ? title(cat) : '';
   if (!shop.data && !services.data) return <Skeleton height={260} />;
   if (!tabs.length) return null;
@@ -168,8 +197,6 @@ export function QuickBuy() {
         <div className="t-headline">{name}{tab !== 'stars' && tab !== 'steam' && cat?.subtitle ? ` · ${title({ title: cat.subtitle, title_tj: cat.subtitle_tj })}` : ''}</div>
         <div className="badges"><span className="pill-badge"><Icon name={cat?.delivery === 'code' ? 'tag' : 'clock'} size={14} />{cat?.delivery === 'code' ? t.deliveryCode : t.deliveryManual}</span></div>
       </div>
-      <RecipientInput type={type} label={isLogin(type) ? undefined : label} hint={cat?.input_hint} value={rec} onChange={setRec} touched={touched}
-        aside={tab === 'stars' && me.user.username ? <button type="button" className="link-btn" onClick={() => setInput(me.user.username)}>{t.forMe}</button> : undefined} />
       <div className="options">{options.map((o) =>
         <button key={o.key} type="button" className="option" aria-pressed={o.key === chosen?.key} onClick={() => { haptic.tap(); setPick(o.key); }}>
           <b>{o.label}</b>{o.sub && <small>{o.sub}</small>}<small>{tjs(o.price)}</small>
@@ -177,13 +204,13 @@ export function QuickBuy() {
       </div>
       {chosen && <>
         <div className="card-row"><span className="t-sub">{t.toPay}</span><Price price={chosen.price} was={chosen.was} big /></div>
-        <Button onClick={() => { setTouched(true); if (valid) setOpen(true); else haptic.error(); }}>{fill(t.buyFor, { price: tjs(chosen.price) })}</Button>
+        <Button onClick={() => { haptic.tap(); setOpen(true); }}>{fill(t.buyFor, { price: tjs(chosen.price) })}</Button>
       </>}
     </Card>
-    {open && chosen && <Checkout price={chosen.price} title={name} onClose={() => setOpen(false)}
+    {open && chosen && <BuyFlow key={tab + chosen.key} type={type} label={label} hint={cat?.input_hint} storeKey={'qb-input-' + tab}
+      price={chosen.price} title={name} onClose={() => setOpen(false)} forMe={tab === 'stars' ? me.user.username : undefined}
       what={`${name} · ${typeof chosen.label === 'string' ? chosen.label : num(chosen.units)}`}
-      recipientText={recipientShown(type, rec)} login={isLogin(type)}
-      body={chosen.productId ? { kind: 'product', productId: chosen.productId, ...recipientPayload(type, rec) } : { kind: tab, units: chosen.units, recipient: clean(type, input) }} />}
+      body={(r) => chosen.productId ? { kind: 'product', productId: chosen.productId, ...recipientPayload(type, r) } : { kind: tab, units: chosen.units, recipient: clean(type, r.value) }} />}
   </section>;
 }
 
@@ -242,37 +269,24 @@ function PackagesBuy({ cat, items, grouped }: { cat: Category; items: ShopItem[]
   const regions = [...new Set(items.map((i) => i.region))];
   const [region, setRegion] = useState(regions[0] ?? '');
   const [pick, setPick] = useState<number | null>(null);
-  const [input, setInput] = useStored('cat-input-' + cat.id, '');
-  const [secret, setSecret] = useState('');
-  const [consent, setConsent] = useState(false);
-  const rec: Recipient = { value: input, secret, consent };
-  const setRec = (r: Recipient) => { setInput(r.value); setSecret(r.secret); setConsent(r.consent); };
-  const [touched, setTouched] = useState(false);
   const [open, setOpen] = useState(false);
   const visible = items.filter((i) => i.region === region);
   const sections = grouped ? [...new Set(visible.map((i) => i.section ?? ''))] : [''];
+  // Нажали на пакет — сразу лист с данными: сначала выбор, потом ввод. Ничего не перекрывает сетку.
   const grid = (list: ShopItem[]) => <div className="pack-grid">{list.map((p) =>
-      <button key={p.id} type="button" className="pack" aria-pressed={p.id === pick} onClick={() => { haptic.tap(); setPick(p.id); }}>
+      <button key={p.id} type="button" className="pack" aria-pressed={p.id === pick} onClick={() => { haptic.tap(); setPick(p.id); setOpen(true); }}>
         <img src={p.image} alt="" loading="lazy" />
         <span className="pack-body"><b>{p.units ? num(p.units) : title(p)}</b><Price price={p.price} was={p.compare_at} /></span>
       </button>)}
     </div>;
   const chosen = visible.find((i) => i.id === pick) ?? null;
-  const valid = recipientValid(cat.input_type, rec);
   return <>
     {regions.length > 1 && <div className="chips">{regions.map((r) => <button key={r} type="button" className="chip" aria-pressed={r === region} onClick={() => { setRegion(r); setPick(null); }}>{r || t.all}</button>)}</div>}
     {grouped ? sections.map((sec) => <section key={sec} className="group">{sec && <div className="group-header t-caps">{sec}</div>}{grid(visible.filter((i) => (i.section ?? '') === sec))}</section>) : grid(visible)}
-    <div className="buy-bar">
-      <Card tight>
-        <RecipientInput type={cat.input_type} label={isLogin(cat.input_type) ? undefined : cat.input_label} hint={cat.input_hint} value={rec} onChange={setRec} touched={touched} />
-        <Button disabled={!chosen} onClick={() => { setTouched(true); if (valid && chosen) setOpen(true); else haptic.error(); }}>
-          {chosen ? fill(t.buyFor, { price: tjs(chosen.price) }) : t.choosePackage}</Button>
-      </Card>
-    </div>
-    {open && chosen && <Checkout price={chosen.price} title={title(cat)} onClose={() => setOpen(false)}
+    {open && chosen && <BuyFlow key={chosen.id} type={cat.input_type} label={cat.input_label} hint={cat.input_hint} storeKey={'cat-input-' + cat.id}
+      price={chosen.price} title={title(cat)} onClose={() => setOpen(false)}
       what={`${title(cat)} · ${chosen.units ? num(chosen.units) : title(chosen)}${chosen.region ? ' · ' + chosen.region : ''}`}
-      recipientText={recipientShown(cat.input_type, rec)} login={isLogin(cat.input_type)}
-      body={{ kind: 'product', productId: chosen.id, ...recipientPayload(cat.input_type, rec) }} />}
+      body={(r) => ({ kind: 'product', productId: chosen.id, ...recipientPayload(cat.input_type, r) })} />}
   </>;
 }
 
@@ -291,28 +305,23 @@ function Rich({ text }: { text: string }) {
 export function ProductScreen({ id }: { id: number }) {
   const { t, lang } = useApp();
   const data = useQuery<ProductFull>('/shop/products/' + id);
-  const [input, setInput] = useStored('product-input-' + id, '');
-  const [secret, setSecret] = useState('');
-  const [consent, setConsent] = useState(false);
-  const rec: Recipient = { value: input, secret, consent };
-  const setRec = (r: Recipient) => { setInput(r.value); setSecret(r.secret); setConsent(r.consent); };
-  const [touched, setTouched] = useState(false);
   const [open, setOpen] = useState(false);
   const [slide, setSlide] = useState(0);
+  const [zoom, setZoom] = useState<number | null>(null);
   const title = useTitle();
   const track = useRef<HTMLDivElement>(null);
   if (data.error && !data.data) return <Screen back="" tabs={false}>{data.error.status === 404 ? <Empty icon="bag" title={t.soldOut} action={<Button small href="#/">{t.toShop}</Button>} /> : <ErrorState error={data.error} retry={data.reload} />}</Screen>;
   if (!data.data) return <Screen back="" tabs={false}><Skeleton height={340} /><Skeleton height={200} /></Screen>;
   const p = data.data, cat = p.category;
-  const valid = recipientValid(cat.input_type, rec);
   const desc = lang === 'tj' && p.description_tj ? p.description_tj : p.description;
   return <Screen back={'c/' + cat.id} tabs={false}>
     <div className="gallery">
       <div className="gallery-track" ref={track} onScroll={(e) => setSlide(Math.round(e.currentTarget.scrollLeft / e.currentTarget.clientWidth))}>
-        {p.images.map((src, i) => <img key={src} src={src} alt="" loading={i ? 'lazy' : 'eager'} />)}
+        {p.images.map((src, i) => <img key={src} className="zoomable" src={src} alt="" loading={i ? 'lazy' : 'eager'} onClick={() => setZoom(i)} />)}
       </div>
       {p.images.length > 1 && <div className="dots">{p.images.map((src, i) => <i key={src} className={i === slide ? 'on' : ''} />)}</div>}
     </div>
+    {zoom !== null && <Lightbox images={p.images} start={zoom} closeLabel={t.close} onClose={() => setZoom(null)} />}
     <div>
       <span className="t-foot">{title(cat)}</span>
       <h1 className="t-title">{title(p)}</h1>
@@ -324,12 +333,9 @@ export function ProductScreen({ id }: { id: number }) {
       {p.stock !== null && <Row title={fill(t.left, { n: p.stock })} value={p.stock === 1 ? t.lastOne : ''} />}
     </Group>
     {desc && <Group header={t.description}><div style={{ padding: 16 }}><Rich text={desc} /></div></Group>}
-    <Card tight>
-      <RecipientInput type={cat.input_type} label={isLogin(cat.input_type) ? undefined : cat.input_label} hint={cat.input_hint} value={rec} onChange={setRec} touched={touched} />
-      <Button onClick={() => { setTouched(true); if (valid) setOpen(true); else haptic.error(); }}>{fill(t.buyFor, { price: tjs(p.price) })}</Button>
-    </Card>
-    {open && <Checkout price={p.price} title={title(cat)} onClose={() => setOpen(false)} what={title(p)}
-      recipientText={recipientShown(cat.input_type, rec)} login={isLogin(cat.input_type)}
-      body={{ kind: 'product', productId: p.id, ...recipientPayload(cat.input_type, rec) }} />}
+    <Button onClick={() => { haptic.tap(); setOpen(true); }}>{fill(t.buyFor, { price: tjs(p.price) })}</Button>
+    {open && <BuyFlow type={cat.input_type} label={cat.input_label} hint={cat.input_hint} storeKey={'product-input-' + id}
+      price={p.price} title={title(cat)} what={title(p)} onClose={() => setOpen(false)}
+      body={(r) => ({ kind: 'product', productId: p.id, ...recipientPayload(cat.input_type, r) })} />}
   </Screen>;
 }

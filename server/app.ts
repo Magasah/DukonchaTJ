@@ -18,7 +18,7 @@ import {
 } from './store.ts';
 import {
   adminReply, adminTicket, adminTickets, allBanners, closeTicket, getApp, liveBanners, myTicket, saveApp, saveBanner, saveMedia,
-  searchUsers, setBlocked, setNote, userMessage, userProfile, type AppSettings,
+  searchUsers, setBlocked, setNote, supportPhoto, userMessage, userProfile, type AppSettings,
   addReview, adminReviews, moderateReview, pendingReview, publicReviews, skipReview,
 } from './features.ts';
 
@@ -219,7 +219,7 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
   const imageBody = express.raw({ type: () => true, limit: '12mb' });
   const jsonBody = express.json({ limit: '32kb' });
   app.use('/api', (req, res, next) => {
-    const upload = req.method === 'POST' && (/^\/topups\/[^/]+\/receipt$/.test(req.path) || req.path === '/admin/media');
+    const upload = req.method === 'POST' && (/^\/topups\/[^/]+\/receipt$/.test(req.path) || req.path === '/admin/media' || req.path === '/support/photo');
     if (upload) { try { uploads.hit(req.userId); } catch (error) { return next(error); } }
     (upload ? imageBody : jsonBody)(req, res, next);
   });
@@ -361,6 +361,20 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
     const result = await userMessage(db, req.userId, text, requestKey(req.body?.requestKey), transcript);
     if (result.notify) safe(notifier.supportMessage(result.ticketId, text));
     res.json(await myTicket(db, req.userId));
+  }));
+  // Фото в поддержку: только картинки (JPEG/PNG/WebP/GIF, проверка по содержимому), пересжимаются в WebP без метаданных — файлы и скрипты не пройдут.
+  app.post('/api/support/photo', route(async (req, res) => {
+    supportMsgs.hit(req.userId);
+    const key = requestKey(req.query.key);
+    const clean = await imageQueue(() => cleanImage(req.body, 1600, 2400));
+    const result = await userMessage(db, req.userId, '', key, [], 'app', true, clean.webp);
+    if (result.messageId) safe(notifier.supportPhoto(result.ticketId, clean.webp));
+    res.json(await myTicket(db, req.userId));
+  }));
+  app.get('/api/support/photo/:id', route(async (req, res) => {
+    const row = await supportPhoto(db, intId(req));
+    if (!row || (row.user_id !== req.userId && !(req.isAdmin && await adminVerified(req)))) throw new AppError(404, 'missing');
+    res.set('Cache-Control', 'private, max-age=86400').type('image/webp').send(row.photo);
   }));
   app.post('/api/support/close', route(async (req, res) => {
     await closeTicket(db, Number(req.body?.ticketId) || 0, req.userId, false, req.userId);

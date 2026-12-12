@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '../lib/api';
 import { Checkout } from './Checkout';
+import { BuyFlow, PREMIUM_LOGIN, recipientPayload, useShop } from './Catalog';
 import { fill } from '../i18n';
 import { num, rub, tjs } from '../lib/format';
 import { go, useQuery, useStored } from '../lib/hooks';
@@ -48,15 +49,22 @@ export function Buy({ kind }: { kind: Kind }) {
   const [rubText, setRubText] = useStored('steam-rub', '1000');
   const [touched, setTouched] = useState(false);
   const [confirm, setConfirm] = useState(false);
+  // Premium на 1 месяц продаётся только через вход — это товар каталога, показываем его здесь же первым вариантом срока.
+  const shop = useShop();
+  const loginCat = shop.data?.categories.find((x) => x.id === PREMIUM_LOGIN);
+  const oneMonth = loginCat ? shop.data!.products.find((p) => p.category_id === PREMIUM_LOGIN) : undefined;
+  const viaLogin = kind === 'premium' && months === 1 && !!oneMonth;
+  useEffect(() => { if (shop.data && !oneMonth && months === 1) setMonths(3); }, [shop.data, oneMonth, months, setMonths]);
 
   const units = kind === 'stars' ? (/^\d{1,7}$/.test(starsText) ? Number(starsText) : null)
     : kind === 'premium' ? months : (/^\d{1,6}$/.test(rubText) ? Number(rubText) : null);
   const c = catalog.data;
   const inRange = !!units && !!c && (kind === 'stars' ? units >= c.stars.min && units <= c.stars.max
     : kind === 'steam' ? units >= c.steam.minRub && units <= c.steam.maxRub : true);
-  const price = usePrice(kind, inRange ? units : null, c);
+  const catalogPrice = usePrice(kind, inRange && !(kind === 'premium' && months === 1) ? units : null, c);
+  const price = viaLogin ? oneMonth!.price : catalogPrice;
   const recipientValid = kind === 'steam' ? steamOk(recipient) : usernameOk(recipient);
-  const ready = recipientValid && inRange && price !== null;
+  const ready = (viaLogin || recipientValid) && inRange && price !== null;
 
   if (catalog.error && !c) return <Screen back="" tabs={false}><ErrorState error={catalog.error} retry={catalog.reload} /></Screen>;
   if (!c) return <Screen back="" tabs={false}><Skeleton height={60} /><Skeleton height={320} /></Screen>;
@@ -74,13 +82,6 @@ export function Buy({ kind }: { kind: Kind }) {
     </div>
 
     <Card>
-      {kind === 'steam'
-        ? <Field label={t.steamLogin} prefix={<img src="/icons/steam.svg" alt="" />} value={recipient} onChange={setRecipient}
-            placeholder={t.steamLoginPh} error={touched && !recipientValid && t.steamLoginError} />
-        : <Field label={t.username} prefix={<Icon name="at" />} value={recipient} onChange={setRecipient} placeholder={t.usernamePh}
-            aside={myName && <button type="button" className="link-btn" onClick={() => setRecipient(myName)}>{t.forMe} <b>@{myName}</b></button>}
-            error={touched && !recipientValid && t.usernameError} />}
-
       {kind === 'stars' && <>
         <Field label={t.starsAmount} prefix={<span style={{ color: 'var(--star)', display: 'flex' }}><Icon name="star" /></span>} inputMode="numeric"
           value={starsText} onChange={(v) => setStarsText(v.replace(/\D/g, '').slice(0, 7))}
@@ -91,7 +92,11 @@ export function Buy({ kind }: { kind: Kind }) {
 
       {kind === 'premium' && <div className="field">
         <span className="field-label t-caps">{t.term}</span>
-        <div className="options">{c.premium.packages.map((p) =>
+        <div className="options">
+          {oneMonth && <button type="button" className="option" aria-pressed={months === 1} onClick={() => { haptic.tap(); setMonths(1); }}>
+            <b>1 {t.months}</b><small>{t.viaLogin}</small><small>{tjs(oneMonth.price)}</small>
+          </button>}
+          {c.premium.packages.map((p) =>
           <button key={p.units} type="button" className="option" aria-pressed={months === p.units} onClick={() => { haptic.tap(); setMonths(p.units); }}>
             <b>{p.units} {t.months}</b><small>{tjs(p.price)}</small>
           </button>)}
@@ -110,6 +115,13 @@ export function Buy({ kind }: { kind: Kind }) {
         </div>
       </>}
 
+      {viaLogin ? <span className="t-foot">{t.premiumLoginNote}</span> : kind === 'steam'
+        ? <Field label={t.steamLogin} prefix={<img src="/icons/steam.svg" alt="" />} value={recipient} onChange={setRecipient}
+            placeholder={t.steamLoginPh} error={touched && !recipientValid && t.steamLoginError} />
+        : <Field label={t.username} prefix={<Icon name="at" />} value={recipient} onChange={setRecipient} placeholder={t.usernamePh}
+            aside={myName && <button type="button" className="link-btn" onClick={() => setRecipient(myName)}>{t.forMe} <b>@{myName}</b></button>}
+            error={touched && !recipientValid && t.usernameError} />}
+
       <div className="card-row" style={{ paddingTop: 4 }}>
         <span className="t-sub">{t.toPay}</span>
         <span className="t-title num">{price !== null ? tjs(price) : inRange ? '…' : '—'}</span>
@@ -119,7 +131,10 @@ export function Buy({ kind }: { kind: Kind }) {
       </Button>
     </Card>
 
-    {confirm && ready && <Checkout price={price!} title={title} onClose={() => setConfirm(false)}
+    {confirm && viaLogin && loginCat && <BuyFlow type={loginCat.input_type} label={loginCat.input_label} hint={loginCat.input_hint} storeKey="premium-login"
+      price={oneMonth!.price} title={title} what={`Premium · 1 ${t.months}`} onClose={() => setConfirm(false)}
+      body={(r) => ({ kind: 'product', productId: oneMonth!.id, ...recipientPayload(loginCat.input_type, r) })} />}
+    {confirm && ready && !viaLogin && <Checkout price={price!} title={title} onClose={() => setConfirm(false)}
       what={kind === 'stars' ? `${num(units!)} Stars` : kind === 'premium' ? `Premium · ${units} ${t.months}` : `Steam · ${rub(units!)}`}
       recipientText={kind === 'steam' ? recipient.trim() : '@' + recipient.trim().replace(/^@/, '')}
       body={{ kind, units, recipient: recipient.trim().replace(/^@/, '') }} />}

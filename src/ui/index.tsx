@@ -32,10 +32,10 @@ export function errorText(t: Dict, error: unknown): string {
 }
 
 /* ---------- экран ---------- */
-export function Screen({ title, children, back, tabs = true, action }: { title?: ReactNode; children: ReactNode; back?: string; tabs?: boolean; action?: ReactNode }) {
+export function Screen({ title, children, back, tabs = true, action, className }: { title?: ReactNode; children: ReactNode; back?: string; tabs?: boolean; action?: ReactNode; className?: string }) {
   const { t } = useApp();
   const showBack = back !== undefined && !window.Telegram?.WebApp?.initData;
-  return <main className={'screen' + (tabs ? '' : ' no-tabs')}>
+  return <main className={'screen' + (tabs ? '' : ' no-tabs') + (className ? ' ' + className : '')}>
     {showBack && <a className="back-link" href={'#/' + back}><Icon name="back" />{t.back}</a>}
     {(title || action) && <div className="screen-head">{title && <h1 className="t-large">{title}</h1>}{action}</div>}
     {children}

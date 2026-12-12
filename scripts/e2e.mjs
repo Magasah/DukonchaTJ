@@ -35,8 +35,8 @@ await step('4 баланс 50 TJS', async () => {
 await step('5 покупка Dushanbe Drift', async () => {
   await p.goto('http://127.0.0.1:4173/#/c/dushanbe-drift'); await p.waitForTimeout(1500);
   await p.locator('.pack').first().click();
-  await p.locator('.field input').last().fill('a1b2c3d4e5f60718293a4b5c6d7e8f90');
-  await p.getByRole('button', { name: /Купить|Buy/ }).last().click(); await p.waitForTimeout(1000); await shot('5-checkout');
+  await p.locator('.sheet .field input').last().fill('a1b2c3d4e5f60718293a4b5c6d7e8f90'); await shot('5-data');
+  await p.getByRole('button', { name: /Далее/ }).click(); await p.waitForTimeout(1000); await shot('5-checkout');
   await p.getByRole('button', { name: /Оплатить/ }).click(); await p.waitForTimeout(1800); await shot('5-ordered');
 });
 await step('6 админ выполняет заказ', async () => {

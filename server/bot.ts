@@ -16,6 +16,7 @@ import { createMembership, type Membership } from './membership.ts';
 import { asLang, botLangs, bt, fromTelegram, langName, reasonText, type BotLang } from './botText.ts';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import sharp from 'sharp';
 
 /** Приветственная анимация (GIF из «Загрузок», сжата в MP4 — Telegram показывает её как гифку). */
 const welcomeFile = fileURLToPath(new URL('../public/brand/welcome.mp4', import.meta.url));
@@ -180,6 +181,16 @@ export function createBot(db: Db, config: Config): BotHandle {
       await Promise.all(admins.map(async (chat) => {
         const sent = await bot.api.sendMessage(chat, card, { parse_mode: 'HTML', reply_markup: appButton('Открыть чат', `admin/chat/${ticketId}`) });
         await remember('ticket', String(ticketId), chat, sent.message_id, false);
+      }));
+    },
+    async supportPhoto(ticketId, webp) {
+      const t = (await db.query('SELECT u.first_name, u.username FROM support_tickets t JOIN users u ON u.id=t.user_id WHERE t.id=$1', [ticketId])).rows[0];
+      if (!t) return;
+      const jpeg = await sharp(webp).jpeg({ quality: 85 }).toBuffer();   // Telegram надёжно показывает фото в JPEG
+      const caption = `📷 <b>Чат №${ticketId}</b> · ${who(t)}\n<i>Ответьте реплаем или откройте чат.</i>`;
+      await Promise.all(admins.map(async (chat) => {
+        const sent = await bot.api.sendPhoto(chat, new InputFile(jpeg, 'photo.jpg'), { caption, parse_mode: 'HTML', reply_markup: appButton('Открыть чат', `admin/chat/${ticketId}`) });
+        await remember('ticket', String(ticketId), chat, sent.message_id, true);
       }));
     },
     async supportReply(userId, text) {

@@ -71,4 +71,6 @@ export function initTelegram() {
   tg.ready();
   tg.expand();
   if (at('7.7')) tg.disableVerticalSwipes?.();   // свайп вниз не закрывает приложение во время ввода
+  // Случайно нажали «Закрыть» или смахнули — Telegram спросит «Закрыть приложение?». Ничего не потеряется и так (черновики на сервере), но и не вылетим.
+  if (at('6.2')) tg.enableClosingConfirmation?.();
 }

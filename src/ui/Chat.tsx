@@ -1,8 +1,10 @@
 /** Сообщения чата в стиле Telegram: время внутри пузыря, галочки прочтения, разделители по дням. */
-import type { ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { imageUrl } from '../lib/api';
 import { useApp } from './index';
+import { Lightbox } from './Lightbox';
 
-export type ChatMessage = { id: number | string; author: 'user' | 'admin' | 'bot' | 'system'; text: string; created_at?: string; source?: 'app' | 'telegram'; has_photo?: boolean };
+export type ChatMessage = { id: number | string; author: 'user' | 'admin' | 'bot' | 'system'; text: string; created_at?: string; source?: 'app' | 'telegram'; has_photo?: boolean; image?: boolean };
 
 const time = (iso?: string) => iso ? new Date(iso).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }) : '';
 function day(iso: string, lang: 'ru' | 'tj' | 'en') {
@@ -33,9 +35,25 @@ export function ChatMessages({ messages, mine, unreadByOther = 0, labels }: { me
     const own = m.author === mine;
     out.push(<div key={m.id} className={'bubble ' + (own ? 'out' : m.author === 'admin' ? 'admin' : 'in')}>
       {!own && <small>{labels.other}</small>}
-      {m.has_photo && <span className="bubble-photo">📷</span>}{m.text}
+      {m.image ? <ChatPhoto id={m.id} /> : m.has_photo && <span className="bubble-photo">📷</span>}{m.image && m.text === '📷' ? null : m.text}
       <span className="meta">{m.source === 'telegram' && <span title={labels.telegram}>TG · </span>}{time(m.created_at)}{own && <span className="ticks">{unread.has(m.id) ? '✓' : '✓✓'}</span>}</span>
     </div>);
   }
   return <>{out}</>;
+}
+
+/** Фото из чата: грузится с авторизацией (чужие фото сервер не отдаёт), по нажатию — на весь экран с приближением. */
+function ChatPhoto({ id }: { id: number | string }) {
+  const { t } = useApp();
+  const [src, setSrc] = useState('');
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    let url = '', live = true;
+    imageUrl('/support/photo/' + id).then((u) => { url = u; if (live) setSrc(u); else URL.revokeObjectURL(u); }).catch(() => {});
+    return () => { live = false; if (url) URL.revokeObjectURL(url); };
+  }, [id]);
+  return <>
+    {src ? <img className="bubble-image" src={src} alt="" onClick={() => setOpen(true)} /> : <span className="bubble-image loading skeleton" />}
+    {open && src && <Lightbox images={[src]} onClose={() => setOpen(false)} closeLabel={t.close} />}
+  </>;
 }
