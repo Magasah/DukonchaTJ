@@ -28,7 +28,7 @@ Railway сам собирает проект из GitHub, даёт HTTPS-адр�
 | `ADMIN_IDS` | ваш Telegram ID (узнать: @userinfobot) |
 | `SESSION_SECRET` | 64 случайных символа: на компьютере `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"` |
 
-**Не добавляйте** `NODE_ENV`, `DEV_USER_ID`, `PUBLIC_URL`, `PORT`, `HOST` — всё определяется само. С `DEV_USER_ID` сервер специально не запустится.
+**Не добавляйте** `NODE_ENV`, `DEV_USER_ID`, `PORT`, `HOST` — определяются сами. `PUBLIC_URL` можно не задавать (берётся из домена Railway), но надёжнее вписать явно: `https://ваш-адрес.up.railway.app`. С `DEV_USER_ID` сервер специально не запустится.
 `SESSION_SECRET` не меняйте после запуска: им зашифрованы ключи 2FA и данные входа покупателей.
 
 ## Шаг 5. Домен

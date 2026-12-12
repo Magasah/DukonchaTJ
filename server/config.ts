@@ -45,7 +45,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (exposed) {
     if (!botToken) fail('в production нужен BOT_TOKEN');
     if (!adminIds.size) fail('в production нужен ADMIN_IDS');
-    if (!publicUrl.startsWith('https://')) fail('в production нужен PUBLIC_URL с https://');
+    if (!publicUrl.startsWith('https://')) fail(railway
+      ? 'нет https-адреса: в Railway откройте сервис → Settings → Networking → Generate Domain и сделайте Redeploy (или задайте PUBLIC_URL=https://ваш-адрес.up.railway.app)'
+      : 'в production нужен PUBLIC_URL с https://');
     if ((env.SESSION_SECRET ?? '').length < 32) fail('в production нужен SESSION_SECRET длиной 32+');
     if (/^(.)\1+$/.test(env.SESSION_SECRET ?? '') || /change|secret|example|12345/i.test(env.SESSION_SECRET ?? '')) fail('SESSION_SECRET слишком простой — сгенерируйте случайный');
   }
