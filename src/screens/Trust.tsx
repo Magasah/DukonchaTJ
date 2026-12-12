@@ -4,7 +4,7 @@ import { api } from '../lib/api';
 import { date } from '../lib/format';
 import { invalidate, useQuery, useStored } from '../lib/hooks';
 import { haptic, openLink } from '../lib/telegram';
-import { LEGAL_UPDATED, legalDocs } from '../legal';
+import { LEGAL_UPDATED, docTitle, legalDocs } from '../legal';
 import { Button, Card, Empty, ErrorState, Group, Icon, Row, Screen, Sheet, Skeleton, Tile, errorText, useApp } from '../ui';
 
 export type Contacts = { email: string; telegram: string; channel: string; instagram: string; tiktok: string };
@@ -27,11 +27,11 @@ export function LegalText({ text }: { text: string }) {
 export function LegalScreen({ id }: { id: string }) {
   const { t, lang } = useApp();
   const doc = legalDocs.find((d) => d.id === id) ?? legalDocs[0];
-  return <Screen title={lang === 'tj' ? doc.title_tj : doc.title} back="" tabs={false}>
-    <Card><LegalText text={lang === 'tj' ? doc.body_tj : doc.body} /></Card>
-    {lang === 'tj' && <Card><LegalText text={doc.body} /></Card>}
+  return <Screen title={docTitle(doc, lang)} back="" tabs={false}>
+    <Card><LegalText text={lang === 'tj' ? doc.body_tj : lang === 'en' ? doc.body_en : doc.body} /></Card>
+    {lang !== 'ru' && <Card><LegalText text={doc.body} /></Card>}
     <span className="t-foot" style={{ textAlign: 'center' }}>{t.legalUpdated} {LEGAL_UPDATED}</span>
-    <Group>{legalDocs.filter((d) => d.id !== doc.id).map((d) => <Row key={d.id} href={'#/legal/' + d.id} title={lang === 'tj' ? d.title_tj : d.title} />)}</Group>
+    <Group>{legalDocs.filter((d) => d.id !== doc.id).map((d) => <Row key={d.id} href={'#/legal/' + d.id} title={docTitle(d, lang)} />)}</Group>
   </Screen>;
 }
 
@@ -53,7 +53,7 @@ export function TermsGate({ version, done }: { version: number; done(): void }) 
       <h1 className="t-title">{t.termsTitle}</h1>
       <p className="t-sub" style={{ margin: 0 }}>{t.termsLead}</p>
     </div>
-    <Group>{legalDocs.map((d) => <Row key={d.id} href={'#/legal/' + d.id} icon={<Tile icon={d.id === 'safety' ? 'shield' : 'receipt'} tone={d.id === 'safety' ? 'green' : 'blue'} />} title={lang === 'tj' ? d.title_tj : d.title} />)}</Group>
+    <Group>{legalDocs.map((d) => <Row key={d.id} href={'#/legal/' + d.id} icon={<Tile icon={d.id === 'safety' ? 'shield' : 'receipt'} tone={d.id === 'safety' ? 'green' : 'blue'} />} title={docTitle(d, lang)} />)}</Group>
     <Card tight>
       {check(adult, setAdult, <><b>{t.adultCheck}</b><br /><span className="t-foot">{t.adultHint}</span></>)}
       {check(agree, setAgree, t.agreeCheck)}
@@ -137,10 +137,10 @@ export function ReviewSheet({ order, onClose }: { order: { id: number; title: st
 /* ---------- подвал ---------- */
 export function Footer({ contacts }: { contacts?: Contacts }) {
   const { t, lang } = useApp();
-  const c = contacts ?? { email: 'mcodetajik@gmail.com', telegram: 'vvewrix', channel: '', instagram: '', tiktok: '' };
-  const socials = [['Telegram', c.channel], ['Instagram', c.instagram], ['TikTok', c.tiktok]].filter(([, url]) => url);
+  const c = contacts ?? { email: 'mcodetajik@gmail.com', telegram: 'vvewrix', channel: 'https://t.me/DukonchaTJ', instagram: '', tiktok: '' };
+  const socials = [[t.channel, c.channel], ['Instagram', c.instagram], ['TikTok', c.tiktok]].filter(([, url]) => url);
   return <footer className="footer">
-    <div className="footer-links">{legalDocs.map((d) => <a key={d.id} href={'#/legal/' + d.id}>{lang === 'tj' ? d.title_tj : d.title}</a>)}<a href="#/reviews">{t.reviewsTitle}</a><a href="#/support">{t.supportTitle}</a></div>
+    <div className="footer-links">{legalDocs.map((d) => <a key={d.id} href={'#/legal/' + d.id}>{docTitle(d, lang)}</a>)}<a href="#/reviews">{t.reviewsTitle}</a><a href="#/support">{t.supportTitle}</a></div>
     <div className="footer-contacts">
       {c.telegram && <button type="button" onClick={() => openLink('https://t.me/' + c.telegram)}><Icon name="chat" size={16} />@{c.telegram}</button>}
       {c.email && <a href={'mailto:' + c.email}><Icon name="at" size={16} />{c.email}</a>}

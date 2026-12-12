@@ -5,13 +5,13 @@ import { useApp } from './index';
 export type ChatMessage = { id: number | string; author: 'user' | 'admin' | 'bot' | 'system'; text: string; created_at?: string; source?: 'app' | 'telegram'; has_photo?: boolean };
 
 const time = (iso?: string) => iso ? new Date(iso).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }) : '';
-function day(iso: string, lang: 'ru' | 'tj') {
+function day(iso: string, lang: 'ru' | 'tj' | 'en') {
   const d = new Date(iso), now = new Date();
   const same = (a: Date, b: Date) => a.toDateString() === b.toDateString();
   const yesterday = new Date(now); yesterday.setDate(now.getDate() - 1);
-  if (same(d, now)) return lang === 'tj' ? 'Имрӯз' : 'Сегодня';
-  if (same(d, yesterday)) return lang === 'tj' ? 'Дирӯз' : 'Вчера';
-  return d.toLocaleDateString(lang === 'tj' ? 'tg-TJ' : 'ru-RU', { day: 'numeric', month: 'long' });
+  if (same(d, now)) return lang === 'tj' ? 'Имрӯз' : lang === 'en' ? 'Today' : 'Сегодня';
+  if (same(d, yesterday)) return lang === 'tj' ? 'Дирӯз' : lang === 'en' ? 'Yesterday' : 'Вчера';
+  return d.toLocaleDateString(lang === 'tj' ? 'tg-TJ' : lang === 'en' ? 'en-GB' : 'ru-RU', { day: 'numeric', month: 'long' });
 }
 
 /**

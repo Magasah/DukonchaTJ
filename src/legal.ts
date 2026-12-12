@@ -5,7 +5,10 @@
  */
 export const LEGAL_UPDATED = '11.12.2026';
 
-export type LegalDoc = { id: string; title: string; title_tj: string; body: string; body_tj: string };
+export type LegalDoc = { id: string; title: string; title_tj: string; title_en: string; body: string; body_tj: string; body_en: string };
+
+/** Английская версия — краткое изложение. При расхождении действует русский текст (он показывается ниже). */
+const enNote = '**Summary in English.** If this summary differs from the full Russian text below, the Russian text prevails.\n';
 
 const terms = `Настоящие Правила — публичная оферта магазина цифровых товаров «Дӯконча» (далее — Магазин). Оплачивая заказ или пополняя баланс, вы принимаете Правила полностью.
 
@@ -150,8 +153,43 @@ const safety_tj = `• Пардохт аз бақия, санҷиши дасти
 • Пароль ва кодҳои SMS-ро ба касе нагӯед.`;
 
 export const legalDocs: LegalDoc[] = [
-  { id: 'terms', title: 'Правила и оферта', title_tj: 'Қоидаҳо ва оферта', body: terms, body_tj: terms_tj },
-  { id: 'privacy', title: 'Политика конфиденциальности', title_tj: 'Сиёсати махфият', body: privacy, body_tj: privacy_tj },
-  { id: 'refunds', title: 'Возврат и отмена', title_tj: 'Баргардонӣ ва бекоркунӣ', body: refunds, body_tj: refunds_tj },
-  { id: 'safety', title: 'Безопасность покупок', title_tj: 'Бехатарии харид', body: safety, body_tj: safety_tj },
+  { id: 'terms', title_en: 'Terms of Service', body_en: `${enNote}
+## Who can buy
+• Adults only — **18+**. By accepting, you confirm your age.
+• You pay with your own card or wallet, or with the owner’s permission. If a minor or anyone else pays without the owner’s consent (for example, a child using a parent’s card), the Shop cannot verify it — responsibility lies with the buyer and their legal guardians.
+## What we sell
+• Digital goods and services exactly as described on the product page. The Shop is not affiliated with Telegram, Valve, Roblox, TikTok or other right holders.
+## Payment
+• Manual: you transfer money to the details shown, upload the receipt, and a person checks it.
+• The Shop is **not responsible** for transfers sent to wrong details, wrong amounts, or wrong recipient data (username, login, ID) entered by the buyer.
+## Delivery and refunds
+• A delivered order is final. If we cannot deliver, the money returns to your balance.
+• Fraud, chargebacks and fake receipts lead to blocking and, where required, reporting to the authorities.
+## Contacts
+• Support: @vvewrix · mcodetajik@gmail.com`, title: 'Правила и оферта', title_tj: 'Қоидаҳо ва оферта', body: terms, body_tj: terms_tj },
+  { id: 'privacy', title_en: 'Privacy Policy', body_en: `${enNote}
+## What we store
+• Your Telegram ID, name, username and language — to run your account.
+• Orders, top-ups and receipt images — to process payments and resolve disputes.
+## What we do not do
+• We never ask for passwords or bank card data and do not sell your data.
+• Receipt images are stored without metadata (location data is removed).
+## Your rights
+• Ask support to view or delete your data, except records we must keep by law.`, title: 'Политика конфиденциальности', title_tj: 'Сиёсати махфият', body: privacy, body_tj: privacy_tj },
+  { id: 'refunds', title_en: 'Refunds and cancellation', body_en: `${enNote}
+## When money is returned
+• If an order cannot be delivered or is cancelled by the seller, the full amount returns to your balance automatically.
+## When it is not returned
+• After an order is delivered as described.
+• If you entered wrong recipient data or sent money to wrong details.
+## Withdrawing balance
+• Contact support; withdrawals are reviewed manually.`, title: 'Возврат и отмена', title_tj: 'Баргардонӣ ва бекоркунӣ', body: refunds, body_tj: refunds_tj },
+  { id: 'safety', title_en: 'Purchase safety', body_en: `${enNote}
+## Stay safe
+• Never share passwords or codes from SMS / Telegram with anyone, including “support”.
+• Our support is only @vvewrix and the chat inside the app.
+• Check the recipient username or ID before paying — deliveries go exactly where you specify.
+• Transfer the exact amount shown and upload the receipt of that transfer only.`, title: 'Безопасность покупок', title_tj: 'Бехатарии харид', body: safety, body_tj: safety_tj },
 ];
+
+export const docTitle = (d: LegalDoc, lang: 'ru' | 'tj' | 'en') => (lang === 'tj' ? d.title_tj : lang === 'en' ? d.title_en : d.title);

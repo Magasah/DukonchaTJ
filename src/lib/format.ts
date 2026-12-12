@@ -12,7 +12,8 @@ export function parseMoney(text: string): number | null {
   return Number(a) * 100 + Number((b + '00').slice(0, 2));
 }
 export const moneyInput = (dirams: number) => (dirams % 100 ? (dirams / 100).toFixed(2).replace('.', ',') : String(dirams / 100));
-export function date(iso: string, lang: 'ru' | 'tj') {
+export const locale = (lang: 'ru' | 'tj' | 'en') => (lang === 'tj' ? 'tg-TJ' : lang === 'en' ? 'en-GB' : 'ru-RU');
+export function date(iso: string, lang: 'ru' | 'tj' | 'en') {
   const d = new Date(iso);
-  return d.toLocaleString(lang === 'tj' ? 'tg-TJ' : 'ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  return d.toLocaleString(locale(lang), { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 }

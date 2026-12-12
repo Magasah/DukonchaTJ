@@ -10,7 +10,11 @@ const db = createPool(config.databaseUrl);
 await migrate(db);
 
 const bot = config.botToken ? createBot(db, config) : null;
-const app = createApp(db, config, bot?.notifier ?? logNotifier, (app) => bot?.mount(app), () => bot?.username() ?? '');
+const app = createApp(db, config, bot?.notifier ?? logNotifier, {
+  mount: (express) => bot?.mount(express),
+  botUsername: () => bot?.username() ?? '',
+  membership: bot?.membership,   // без бота (разработка) подписка не проверяется
+});
 const server = app.listen(config.port, '127.0.0.1', () => {
   console.log(`Дӯконча API · http://127.0.0.1:${config.port} · ${config.production ? 'production' : 'development'}${bot ? '' : ' · без бота'}`);
 });

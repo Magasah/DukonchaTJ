@@ -279,6 +279,12 @@ export function AppSettingsForm() {
         trailing={<Switch label="Обслуживание" checked={s.maintenance} onChange={(v) => void save({ ...s, maintenance: v })} />} />
     </Group>
     <Card>
+      <span className="t-headline">Обязательная подписка</span>
+      <Field label="Канал (username без @)" value={s.requiredChannel ?? ''} onChange={(v) => setS({ ...s, requiredChannel: v.trim().replace(/^@|^https:\/\/t\.me\//g, '') })} prefix={<Icon name="at" />}
+        hint="Без подписки нельзя купить и пополнить — в боте и в приложении. Пусто — не требовать. Бот должен быть админом канала, иначе проверка пропускается." />
+      <Button variant="secondary" onClick={() => save()}>{t.save}</Button>
+    </Card>
+    <Card>
       <span className="t-headline">Контакты в подвале</span>
       <Field label="Почта" value={s.contacts?.email ?? ''} onChange={(v) => setS({ ...s, contacts: { ...contactsOf(s), email: v.trim() } })} inputMode="text" />
       <Field label="Telegram поддержки" value={s.contacts?.telegram ?? ''} onChange={(v) => setS({ ...s, contacts: { ...contactsOf(s), telegram: v.trim().replace(/^@/, '') } })} prefix={<Icon name="at" />} />

@@ -10,13 +10,15 @@ export type Season = typeof seasons[number];
 export type AppSettings = {
   season: Season;          // оформление для всех
   contacts: { email: string; telegram: string; channel: string; instagram: string; tiktok: string };
+  /** Обязательная подписка: username канала без @ (бот должен быть в нём админом). Пусто — не требуем. */
+  requiredChannel: string;
   effects: boolean;        // снег/лепестки/листья поверх экрана
   maintenance: boolean;    // режим обслуживания
   maintenanceText: string;
   supportGreeting: string; // первое сообщение помощника, пусто = стандартное
 };
 export const defaultApp: AppSettings = { season: 'default', effects: true, maintenance: false, maintenanceText: '', supportGreeting: '',
-  contacts: { email: 'mcodetajik@gmail.com', telegram: 'vvewrix', channel: '', instagram: '', tiktok: '' } };
+  contacts: { email: 'mcodetajik@gmail.com', telegram: 'vvewrix', channel: 'https://t.me/DukonchaTJ', instagram: '', tiktok: '' }, requiredChannel: 'DukonchaTJ' };
 
 export async function getApp(db: Db): Promise<AppSettings> {
   const { rows } = await db.query("SELECT value FROM settings WHERE key='app'");
@@ -36,7 +38,8 @@ export async function saveApp(db: Db, input: unknown): Promise<AppSettings> {
     email: str(c.email, /^[^\s@]{1,64}@[^\s@]{1,190}\.[a-z]{2,}$/i), telegram: str(c.telegram, /^@?[A-Za-z][A-Za-z0-9_]{4,31}$/).replace(/^@/, ''),
     channel: str(c.channel, url), instagram: str(c.instagram, url), tiktok: str(c.tiktok, url),
   };
-  const value: AppSettings = { season: v.season, effects: v.effects, maintenance: v.maintenance, maintenanceText: v.maintenanceText.trim(), supportGreeting: v.supportGreeting.trim(), contacts };
+  const requiredChannel = str(v.requiredChannel ?? '', /^@?[A-Za-z][A-Za-z0-9_]{4,31}$/).replace(/^@/, '');
+  const value: AppSettings = { season: v.season, effects: v.effects, maintenance: v.maintenance, maintenanceText: v.maintenanceText.trim(), supportGreeting: v.supportGreeting.trim(), contacts, requiredChannel };
   await db.query(`INSERT INTO settings (key, value) VALUES ('app', $1) ON CONFLICT (key) DO UPDATE SET value=$1, version=settings.version+1, updated_at=now()`, [value]);
   return value;
 }

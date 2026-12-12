@@ -9,6 +9,14 @@ import { balance, reviewTopup, setOrderStatus, AppError } from './store.ts';
 import { adminReply, userMessage } from './features.ts';
 import { randomUUID } from 'node:crypto';
 import { upsertUser } from './store.ts';
+import { getApp } from './features.ts';
+import { createMembership, type Membership } from './membership.ts';
+import { asLang, botLangs, bt, fromTelegram, langName, reasonText, type BotLang } from './botText.ts';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+/** Приветственная анимация (GIF из «Загрузок», сжата в MP4 — Telegram показывает её как гифку). */
+const welcomeFile = fileURLToPath(new URL('../public/brand/welcome.mp4', import.meta.url));
 
 const rejectReasons: Record<string, string> = {
   nofunds: 'Деньги не поступили',
@@ -24,7 +32,7 @@ const cancelReasons: Record<string, string> = {
 const statusText: Record<string, string> = { paid: '🟡 Оплачен, ждёт', processing: '🔵 В работе', done: '✅ Выполнен', cancelled: '❌ Отменён' };
 const kindIcon: Record<string, string> = { stars: '⭐️', premium: '💎', steam: '🎮', product: '🛍' };
 
-export type BotHandle = { notifier: Notifier; mount(app: Express): void; start(): Promise<void>; stop(): Promise<void>; username(): string };
+export type BotHandle = { notifier: Notifier; membership: Membership; mount(app: Express): void; start(): Promise<void>; stop(): Promise<void>; username(): string };
 
 export function createBot(db: Db, config: Config): BotHandle {
   const bot = new Bot(config.botToken);
@@ -105,9 +113,15 @@ export function createBot(db: Db, config: Config): BotHandle {
       [entity, id, chatId, messageId, isPhoto]);
   }
 
-  async function tellUser(userId: string, text: string, path = '') {
+  /* ---------- язык и подписка покупателя ---------- */
+  const membership = createMembership(db, (channel, userId) => bot.api.getChatMember(channel, Number(userId)),
+    (message) => { console.warn('membership:', message); });
+  const langOf = async (userId: string): Promise<BotLang> => asLang((await db.query('SELECT lang FROM users WHERE id=$1', [userId])).rows[0]?.lang);
+
+  async function tellUser(userId: string, text: string | ((lang: BotLang) => string), path = '') {
     try {
-      await bot.api.sendMessage(userId, text, { parse_mode: 'HTML', reply_markup: appButton('Открыть Дӯконча', path) });
+      const lang = await langOf(userId);
+      await bot.api.sendMessage(userId, typeof text === 'function' ? text(lang) : text, { parse_mode: 'HTML', reply_markup: appButton(bt(lang, 'openApp'), path) });
     } catch (error) {
       console.warn('user not reachable', userId, (error as Error).message);
     }
@@ -125,6 +139,7 @@ export function createBot(db: Db, config: Config): BotHandle {
           : await bot.api.sendMessage(chat, card.text, { parse_mode: 'HTML', reply_markup: card.keyboard });
         await remember('topup', id, chat, sent.message_id, !!receipt);
       }));
+      await tellUser(card.t.user_id, (l) => bt(l, 'topupReceived', { amount: tjs(card.t.pay_amount) }), 'wallet');
     },
     async topupReviewed(id) {
       const card = await topupCard(id);
@@ -132,9 +147,9 @@ export function createBot(db: Db, config: Config): BotHandle {
       await refreshAdminCards('topup', id, card);
       if (card.t.status === 'approved') {
         const bal = await balance(db, card.t.user_id);
-        await tellUser(card.t.user_id, `✅ Баланс пополнен на <b>${tjs(card.t.amount)}</b>\nТеперь на балансе: <b>${tjs(bal)}</b>`, '');
+        await tellUser(card.t.user_id, (l) => bt(l, 'topupApproved', { amount: tjs(card.t.amount), balance: tjs(bal) }), '');
       } else if (card.t.status === 'rejected') {
-        await tellUser(card.t.user_id, `❌ Пополнение на ${tjs(card.t.amount)} не подтверждено.\nПричина: ${esc(card.t.reason)}\n\nЕсли это ошибка — напишите в поддержку.`, 'wallet');
+        await tellUser(card.t.user_id, (l) => bt(l, 'topupRejected', { amount: tjs(card.t.amount), reason: esc(reasonText(l, card.t.reason)) }), 'wallet');
       }
     },
     async orderCreated(id) {
@@ -144,6 +159,7 @@ export function createBot(db: Db, config: Config): BotHandle {
         const sent = await bot.api.sendMessage(chat, card.text, { parse_mode: 'HTML', reply_markup: card.keyboard });
         await remember('order', String(id), chat, sent.message_id, false);
       }));
+      await tellUser(card.o.user_id, (l) => bt(l, 'orderCreated', { id: card.o.id, title: esc(card.o.title) }), `order/${card.o.id}`);
     },
     async supportMessage(ticketId, text) {
       const t = (await db.query('SELECT t.user_id, u.first_name, u.username FROM support_tickets t JOIN users u ON u.id=t.user_id WHERE t.id=$1', [ticketId])).rows[0];
@@ -155,11 +171,11 @@ export function createBot(db: Db, config: Config): BotHandle {
       }));
     },
     async supportReply(userId, text) {
-      await tellUser(userId, `💬 <b>Ответ поддержки</b>\n\n${esc(text)}`, 'support');
+      await tellUser(userId, (l) => bt(l, 'supportReply', { text: esc(text) }), 'support');
     },
     async balanceAdjusted(userId, amount, note) {
       const bal = await balance(db, userId);
-      await tellUser(userId, `${amount > 0 ? '🎁 Начислено' : '➖ Списано'} <b>${tjs(Math.abs(amount))}</b>\n${esc(note)}\nБаланс: <b>${tjs(bal)}</b>`, 'wallet');
+      await tellUser(userId, (l) => bt(l, amount > 0 ? 'credited' : 'debited', { amount: tjs(Math.abs(amount)), note: esc(note), balance: tjs(bal) }), 'wallet');
     },
     async reviewCreated(id) {
       const r = (await db.query('SELECT r.*, u.first_name, u.username FROM reviews r JOIN users u ON u.id=r.user_id WHERE r.id=$1', [id])).rows[0];
@@ -172,23 +188,145 @@ export function createBot(db: Db, config: Config): BotHandle {
       if (!card) return;
       await refreshAdminCards('order', String(id), card);
       const o = card.o;
-      if (o.status === 'processing') await tellUser(o.user_id, `🔵 Заказ №${o.id} взят в работу\n${esc(o.title)}`, `order/${o.id}`);
-      if (o.status === 'done') await tellUser(o.user_id, `✅ Заказ №${o.id} выполнен!\n${esc(o.title)}${o.delivery ? `\n\nВаш код / данные:\n<code>${esc(o.delivery)}</code>` : ''}\n\nСпасибо за покупку 🙌 Оцените нас — это 10 секунд ⭐️`, `order/${o.id}`);
-      if (o.status === 'cancelled') await tellUser(o.user_id, `❌ Заказ №${o.id} отменён: ${esc(o.cancel_reason)}\n${tjs(o.price)} вернулись на баланс.`, `order/${o.id}`);
+      if (o.status === 'processing') await tellUser(o.user_id, (l) => bt(l, 'orderProcessing', { id: o.id, title: esc(o.title) }), `order/${o.id}`);
+      if (o.status === 'done') await tellUser(o.user_id, (l) => bt(l, 'orderDone', { id: o.id, title: esc(o.title) }) + (o.delivery ? bt(l, 'orderCode', { code: esc(o.delivery) }) : '') + bt(l, 'orderThanks'), `order/${o.id}`);
+      if (o.status === 'cancelled') await tellUser(o.user_id, (l) => bt(l, 'orderCancelled', { id: o.id, reason: esc(reasonText(l, o.cancel_reason)), amount: tjs(o.price) }), `order/${o.id}`);
     },
   };
 
-  /* ---------- команды ---------- */
+  /* ---------- покупатель: язык → подписка → меню (inline-кнопки, всё редактируется на месте) ---------- */
+  const saveUser = (from: NonNullable<Context['from']>) => upsertUser(db, { id: String(from.id), username: from.username ?? '', firstName: from.first_name ?? '',
+    lastName: from.last_name ?? '', photoUrl: '', languageCode: from.language_code ?? '', isPremium: from.is_premium === true });
+  const userState = async (userId: string) => (await db.query('SELECT lang, lang_chosen, blocked FROM users WHERE id=$1', [userId])).rows[0] as
+    { lang: string; lang_chosen: boolean; blocked: boolean } | undefined;
+  const channelName = async () => (await getApp(db)).requiredChannel;
+
+  const langKeyboard = (back: boolean, lang: BotLang) => {
+    const kb = new InlineKeyboard();
+    for (const l of botLangs) kb.text(langName[l], `u:lang:${l}`).row();
+    if (back) kb.text(bt(lang, 'back'), 'u:settings');
+    return kb;
+  };
+  const menuKeyboard = (lang: BotLang, channel: string) => {
+    const kb = new InlineKeyboard().webApp(bt(lang, 'openShop'), config.publicUrl || 'https://t.me').row()
+      .text(bt(lang, 'settings'), 'u:settings').text(bt(lang, 'support'), 'u:support').row();
+    if (channel) kb.url(bt(lang, 'channel'), `https://t.me/${channel}`);
+    return kb;
+  };
+  const subscribeKeyboard = (lang: BotLang, channel: string) =>
+    new InlineKeyboard().url(bt(lang, 'subscribeBtn'), `https://t.me/${channel}`).row().text(bt(lang, 'checkBtn'), 'u:check');
+
+  /** Главное меню: анимация + приветствие + кнопки. file_id запоминаем, чтобы не загружать видео каждый раз. */
+  async function sendMenu(chatId: number, lang: BotLang) {
+    const channel = await channelName();
+    const extra = { caption: bt(lang, 'welcome'), parse_mode: 'HTML' as const, reply_markup: menuKeyboard(lang, channel) };
+    const cached = (await db.query("SELECT file_id FROM bot_files WHERE key='welcome'")).rows[0]?.file_id as string | undefined;
+    if (cached) {
+      try { return await bot.api.sendAnimation(chatId, cached, extra); } catch { /* file_id устарел (новый бот) — загрузим заново */ }
+    }
+    try {
+      const sent = await bot.api.sendAnimation(chatId, new InputFile(readFileSync(welcomeFile), 'dukoncha.mp4'), { ...extra, width: 640, height: 360, duration: 3 });
+      const fileId = sent.animation?.file_id ?? sent.document?.file_id;
+      if (fileId) await db.query("INSERT INTO bot_files (key, file_id) VALUES ('welcome',$1) ON CONFLICT (key) DO UPDATE SET file_id=$1, updated_at=now()", [fileId]);
+      return sent;
+    } catch {
+      return bot.api.sendMessage(chatId, extra.caption, { parse_mode: 'HTML', reply_markup: extra.reply_markup });
+    }
+  }
+
+  /** Шаг после выбора языка: подписка (если требуется), затем меню. */
+  async function continueFlow(chatId: number, userId: string, lang: BotLang, force = false) {
+    const channel = await channelName();
+    if (channel && !isAdminId(userId) && !(await membership.check(userId, channel, force))) {
+      await bot.api.sendMessage(chatId, `${bt(lang, 'subscribeTitle')}\n\n${bt(lang, 'subscribeText', { channel: '@' + channel })}`,
+        { parse_mode: 'HTML', reply_markup: subscribeKeyboard(lang, channel), link_preview_options: { is_disabled: true } });
+      return;
+    }
+    await sendMenu(chatId, lang);
+  }
+  const isAdminId = (id: string) => config.adminIds.has(id);
+
   bot.command('start', async (ctx) => {
-    if (ctx.chat.type !== 'private') return;
-    await ctx.reply(
-      '<b>Дӯконча</b> — Telegram Stars, Premium и пополнение Steam.\n\nПополните баланс переводом с карты или кошелька, а заказ мы выполним быстро и вручную.',
-      { parse_mode: 'HTML', reply_markup: appButton('🛍 Открыть магазин') });
+    if (ctx.chat.type !== 'private' || !ctx.from) return;
+    await saveUser(ctx.from);
+    const st = await userState(String(ctx.from.id));
+    if (st?.blocked) return void ctx.reply(bt(asLang(st.lang), 'blocked'));
+    if (!st?.lang_chosen) {
+      return void ctx.reply(bt(fromTelegram(ctx.from.language_code), 'chooseLang'), { parse_mode: 'HTML', reply_markup: langKeyboard(false, fromTelegram(ctx.from.language_code)) });
+    }
+    await continueFlow(ctx.chat.id, String(ctx.from.id), asLang(st.lang));
+  });
+  bot.command(['settings', 'language'], async (ctx) => {
+    if (ctx.chat.type !== 'private' || !ctx.from) return;
+    await saveUser(ctx.from);
+    const lang = await langOf(String(ctx.from.id));
+    await ctx.reply(bt(lang, 'settingsTitle', { lang: langName[lang] }), { parse_mode: 'HTML',
+      reply_markup: new InlineKeyboard().text(bt(lang, 'changeLang'), 'u:langs').row().text(bt(lang, 'back'), 'u:menu') });
   });
   bot.command('support', async (ctx) => {
-    if (ctx.chat.type !== 'private') return;
-    await ctx.reply('💬 Напишите вопрос прямо сюда — оператор ответит в этом чате. Можно прислать скриншот.\n\nБыстрые ответы — в приложении: Поддержка.',
-      { reply_markup: appButton('Открыть поддержку', 'support') });
+    if (ctx.chat.type !== 'private' || !ctx.from) return;
+    await saveUser(ctx.from);
+    const lang = await langOf(String(ctx.from.id));
+    await ctx.reply(bt(lang, 'supportTitle'), { parse_mode: 'HTML', reply_markup: supportKeyboard(lang) });
+  });
+  const supportKeyboard = (lang: BotLang) => new InlineKeyboard().webApp(bt(lang, 'openSupport'), (config.publicUrl || 'https://t.me') + '/#/support').row().text(bt(lang, 'back'), 'u:menu');
+
+  /** Экран внутри сообщения-меню: у анимации меняем подпись, у текста — сам текст. */
+  async function show(ctx: Context, text: string, keyboard: InlineKeyboard) {
+    const msg = ctx.callbackQuery?.message;
+    try {
+      if (msg && ('animation' in msg || 'document' in msg) && (msg.animation || msg.document)) await ctx.editMessageCaption({ caption: text, parse_mode: 'HTML', reply_markup: keyboard });
+      else await ctx.editMessageText(text, { parse_mode: 'HTML', reply_markup: keyboard, link_preview_options: { is_disabled: true } });
+    } catch (error) {
+      if (!String((error as Error).message).includes('message is not modified')) await ctx.reply(text, { parse_mode: 'HTML', reply_markup: keyboard });
+    }
+  }
+
+  bot.callbackQuery(/^u:/, async (ctx) => {
+    const userId = String(ctx.from.id);
+    const [, action, value] = ctx.callbackQuery.data.split(':');
+    await saveUser(ctx.from);
+    const st = await userState(userId);
+    let lang = asLang(st?.lang);
+    if (st?.blocked) return void ctx.answerCallbackQuery({ text: bt(lang, 'blocked'), show_alert: true });
+    const channel = await channelName();
+    switch (action) {
+      case 'lang': {
+        if (!botLangs.includes(value as BotLang)) return void ctx.answerCallbackQuery();
+        lang = value as BotLang;
+        const first = !st?.lang_chosen;
+        await db.query('UPDATE users SET lang=$2, lang_chosen=true WHERE id=$1', [userId, lang]);
+        await ctx.answerCallbackQuery({ text: bt(lang, 'langSaved') });
+        if (first) {
+          await ctx.editMessageText(bt(lang, 'langSaved')).catch(() => {});
+          return void continueFlow(ctx.chat!.id, userId, lang);
+        }
+        return void show(ctx, bt(lang, 'settingsTitle', { lang: langName[lang] }), new InlineKeyboard().text(bt(lang, 'changeLang'), 'u:langs').row().text(bt(lang, 'back'), 'u:menu'));
+      }
+      case 'check': {
+        const ok = !channel || await membership.check(userId, channel, true);
+        if (!ok) return void ctx.answerCallbackQuery({ text: bt(lang, 'notSubscribed'), show_alert: true });
+        await ctx.answerCallbackQuery({ text: bt(lang, 'subscribedOk') });
+        await ctx.editMessageText(bt(lang, 'subscribedOk')).catch(() => {});
+        return void sendMenu(ctx.chat!.id, lang);
+      }
+      case 'settings':
+        await ctx.answerCallbackQuery();
+        return void show(ctx, bt(lang, 'settingsTitle', { lang: langName[lang] }), new InlineKeyboard().text(bt(lang, 'changeLang'), 'u:langs').row().text(bt(lang, 'back'), 'u:menu'));
+      case 'langs':
+        await ctx.answerCallbackQuery();
+        return void show(ctx, bt(lang, 'chooseLang'), langKeyboard(true, lang));
+      case 'support':
+        await ctx.answerCallbackQuery();
+        return void show(ctx, bt(lang, 'supportTitle'), supportKeyboard(lang));
+      case 'menu': {
+        await ctx.answerCallbackQuery();
+        if (channel && !isAdminId(userId) && !(await membership.check(userId, channel))) return void continueFlow(ctx.chat!.id, userId, lang);
+        return void show(ctx, bt(lang, 'welcome'), menuKeyboard(lang, channel));
+      }
+      default:
+        return void ctx.answerCallbackQuery();
+    }
   });
   bot.command('admin', async (ctx) => {
     if (!isAdmin(ctx)) return;
@@ -223,7 +361,7 @@ export function createBot(db: Db, config: Config): BotHandle {
   bot.on(['message:text', 'message:photo'], async (ctx, next) => {
     if (ctx.chat.type !== 'private' || isAdmin(ctx) || ctx.message.text?.startsWith('/')) return next();
     const from = ctx.from;
-    await upsertUser(db, { id: String(from.id), username: from.username ?? '', firstName: from.first_name ?? '', lastName: from.last_name ?? '', photoUrl: '', languageCode: from.language_code ?? '', isPremium: from.is_premium === true });
+    await saveUser(from);
     const photo = !!ctx.message.photo;
     const text = (ctx.message.text ?? ctx.message.caption ?? '').trim() || '📷 Фото';
     const result = await userMessage(db, String(from.id), text, randomUUID(), [], 'telegram', photo);
@@ -235,7 +373,7 @@ export function createBot(db: Db, config: Config): BotHandle {
         await remember('ticket', String(result.ticketId), chat, copy.message_id, true);
       }));
     }
-    if (result.fresh) await ctx.reply('✅ Передали в поддержку. Ответ придёт сюда, обычно за 5–15 минут.');
+    if (result.fresh) await ctx.reply(bt(await langOf(String(from.id)), 'supportReceived'));
   });
 
   /* ---------- кнопки админа ---------- */
@@ -297,15 +435,24 @@ export function createBot(db: Db, config: Config): BotHandle {
   const useWebhook = config.production && config.publicUrl.startsWith('https://');
   return {
     notifier,
+    membership,
     mount(app) {
       if (useWebhook) app.post('/tg/webhook', express.json({ limit: '1mb' }), webhookCallback(bot, 'express', { secretToken: webhookSecret }));
     },
     async start() {
       await bot.init();
       if (config.publicUrl.startsWith('https://')) {
-        safe(bot.api.setChatMenuButton({ menu_button: { type: 'web_app', text: 'Магазин', web_app: { url: config.publicUrl } } }).then(() => {}));
+        safe(bot.api.setChatMenuButton({ menu_button: { type: 'web_app', text: '🛍 Дӯконча', web_app: { url: config.publicUrl } } }).then(() => {}));
       }
-      await bot.api.setMyCommands([{ command: 'start', description: 'Открыть магазин' }, { command: 'support', description: 'Написать в поддержку' }]);
+      const commands = {
+        ru: [['start', 'Главное меню'], ['settings', 'Настройки и язык'], ['support', 'Поддержка']],
+        tg: [['start', 'Менюи асосӣ'], ['settings', 'Танзимот ва забон'], ['support', 'Дастгирӣ']],
+        en: [['start', 'Main menu'], ['settings', 'Settings and language'], ['support', 'Support']],
+      } as const;
+      for (const [code, list] of Object.entries(commands)) {
+        const cmds = list.map(([command, description]) => ({ command, description }));
+        await bot.api.setMyCommands(cmds, code === 'ru' ? {} : { language_code: code as 'tg' | 'en' });
+      }
       // Описание бота — его видят в поиске Telegram и на экране «Начать». Русский по умолчанию + таджикский.
       const about = {
         ru: ['Дӯконча — магазин цифровых товаров в Telegram: Stars, Premium, пополнение Steam, голда Standoff 2, Robux, UC, NFT-подарки и Dushanbe Drift.',

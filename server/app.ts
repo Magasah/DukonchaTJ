@@ -6,6 +6,7 @@ import type { Db } from './db.ts';
 import { readSession, signSession, verifyInitData } from './auth.ts';
 import { base32, checkTotp, cleanImage, decrypt, encrypt, limiter, readAdminProof, signAdminProof, totpUri } from './security.ts';
 import { randomBytes } from 'node:crypto';
+import type { Membership } from './membership.ts';
 import { safe, type Notifier } from './notify.ts';
 import { catalog, quote, validatePricing, type Kind } from './pricing.ts';
 import {
@@ -47,7 +48,16 @@ function summarize(body: unknown): Record<string, unknown> {
   return out;
 }
 
-export function createApp(db: Db, config: Config, notifier: Notifier, extra?: (app: express.Express) => void, botUsername: () => string = () => '') {
+export type AppOptions = {
+  /** Подключить вебхук бота до JSON-парсера API. */
+  mount?: (app: express.Express) => void;
+  botUsername?: () => string;
+  /** Проверка подписки на канал (нужен бот). Нет — подписка не требуется. */
+  membership?: Membership;
+};
+
+export function createApp(db: Db, config: Config, notifier: Notifier, options: AppOptions = {}) {
+  const { mount: extra, botUsername = () => '', membership } = options;
   const app = express();
   const perUser = limiter(40, 60_000);          // изменения от одного пользователя
   // У мобильных операторов много абонентов за одним IP (CGNAT), поэтому лимиты по IP щедрые, а строгие — по пользователю.
@@ -55,6 +65,7 @@ export function createApp(db: Db, config: Config, notifier: Notifier, extra?: (a
   const authIp = limiter(120, 60_000);          // вход с одного IP (перебор)
   const uploads = limiter(12, 10 * 60_000);     // загрузки картинок
   const otpTries = limiter(5, 10 * 60_000, 'otp_rate');  // перебор кода 2FA
+  const subChecks = limiter(12, 60_000);        // кнопка «Проверить подписку»
   app.disable('x-powered-by');
   app.set('trust proxy', 'loopback');           // настоящий IP берём только от своего обратного прокси (Caddy на этом же сервере)
   app.set('query parser', 'simple');            // без вложенных объектов в ?query — нечем «загрязнить» прототип
@@ -166,14 +177,16 @@ export function createApp(db: Db, config: Config, notifier: Notifier, extra?: (a
 
   /* ---------- покупатель ---------- */
   app.get('/api/me', route(async (req, res) => {
-    const user = (await db.query('SELECT id, username, first_name, last_name, photo_url, lang, blocked, block_reason, terms_version FROM users WHERE id=$1', [req.userId])).rows[0];
+    const user = (await db.query('SELECT id, username, first_name, last_name, photo_url, lang, lang_chosen, blocked, block_reason, terms_version FROM users WHERE id=$1', [req.userId])).rows[0];
     if (!user) throw new AppError(401, 'auth');
     const [bal, open, pricing, s, unread, review] = await Promise.all([
       balance(db, req.userId), openTopup(db, req.userId), getPricing(db), appSettings(),
       db.query("SELECT COALESCE(SUM(unread_user),0)::int AS n FROM support_tickets WHERE user_id=$1", [req.userId]), pendingReview(db, req.userId)]);
+    const channel = membership && !req.isAdmin ? s.requiredChannel : '';
+    const subscription = { channel, ok: channel ? await membership!.check(req.userId, channel) : true };
     res.json({ user, balance: bal, isAdmin: req.isAdmin, openTopup: open, support: pricing.support, supportUnread: unread.rows[0].n, botUsername: botUsername(),
-      pendingReview: review, termsVersion: TERMS_VERSION, needsTerms: !req.isAdmin && user.terms_version < TERMS_VERSION,
-      app: { season: s.season, effects: s.effects, maintenance: s.maintenance, maintenanceText: s.maintenanceText, supportGreeting: s.supportGreeting, contacts: s.contacts } });
+      pendingReview: review, subscription, termsVersion: TERMS_VERSION, needsTerms: !req.isAdmin && user.terms_version < TERMS_VERSION,
+      app: { season: s.season, effects: s.effects, maintenance: s.maintenance, maintenanceText: s.maintenanceText, supportGreeting: s.supportGreeting, contacts: s.contacts, requiredChannel: s.requiredChannel } });
   }));
   // Принятие правил: подтверждение 18+ и согласие с офертой.
   app.post('/api/me/terms', route(async (req, res) => {
@@ -187,10 +200,22 @@ export function createApp(db: Db, config: Config, notifier: Notifier, extra?: (a
     if (!row || row.terms_version < TERMS_VERSION) throw new AppError(403, 'terms');
   };
   app.patch('/api/me', route(async (req, res) => {
-    if (!['ru', 'tj'].includes(req.body?.lang)) throw new AppError(400, 'lang');
-    await db.query('UPDATE users SET lang=$2 WHERE id=$1', [req.userId, req.body.lang]);
+    if (!['ru', 'tj', 'en'].includes(req.body?.lang)) throw new AppError(400, 'lang');
+    await db.query('UPDATE users SET lang=$2, lang_chosen=true WHERE id=$1', [req.userId, req.body.lang]);
     res.json({ ok: true });
   }));
+  // Обязательная подписка: кнопка «Я подписался — проверить» спрашивает Telegram заново.
+  app.post('/api/me/subscription', route(async (req, res) => {
+    subChecks.hit(req.userId);
+    const channel = membership && !req.isAdmin ? (await appSettings()).requiredChannel : '';
+    res.json({ channel, ok: channel ? await membership!.check(req.userId, channel, true) : true });
+  }));
+  /** Покупать и пополнять — только подписчикам канала (сервер проверяет сам, обойти через Mini App нельзя). */
+  const requireSubscription = async (req: Request) => {
+    if (req.isAdmin || !membership) return;
+    const channel = (await appSettings()).requiredChannel;
+    if (channel && !(await membership.check(req.userId, channel))) throw new AppError(403, 'subscribe', { channel });
+  };
 
   app.get('/api/catalog', route(async (_req, res) => { res.json(catalog(await getPricing(db))); }));
   app.post('/api/quote', route(async (req, res) => {
@@ -214,6 +239,7 @@ export function createApp(db: Db, config: Config, notifier: Notifier, extra?: (a
   }));
   app.post('/api/orders', route(async (req, res) => {
     await requireTerms(req);
+    await requireSubscription(req);
     const { order, replay } = await createOrder(db, req.userId, { ...req.body, requestKey: requestKey(req.body?.requestKey) });
     if (!replay) safe(notifier.orderCreated(order.id));
     res.status(replay ? 200 : 201).json({ order, balance: await balance(db, req.userId) });
@@ -242,6 +268,7 @@ export function createApp(db: Db, config: Config, notifier: Notifier, extra?: (a
   }));
   app.post('/api/topups', route(async (req, res) => {
     await requireTerms(req);
+    await requireSubscription(req);
     const topup = await createTopup(db, req.userId, req.body?.amount, String(req.body?.methodId ?? ''), requestKey(req.body?.requestKey));
     res.status(201).json({ ...topup, app_link: await linkFor(topup) });
   }));

@@ -9,10 +9,11 @@ export { Icon };
 /* ---------- контекст приложения ---------- */
 export type Season = 'default' | 'winter' | 'spring' | 'summer' | 'autumn';
 export type AppConfig = { season: Season; effects: boolean; maintenance: boolean; maintenanceText: string; supportGreeting?: string;
-  contacts?: { email: string; telegram: string; channel: string; instagram: string; tiktok: string } };
+  contacts?: { email: string; telegram: string; channel: string; instagram: string; tiktok: string }; requiredChannel?: string };
 export type Me = {
-  user: { id: string; username: string; first_name: string; last_name: string; photo_url: string; lang: Lang; blocked: boolean; block_reason: string };
+  user: { id: string; username: string; first_name: string; last_name: string; photo_url: string; lang: Lang; lang_chosen?: boolean; blocked: boolean; block_reason: string };
   balance: number; isAdmin: boolean; support: string; supportUnread: number; app: AppConfig; botUsername?: string;
+  subscription: { channel: string; ok: boolean };
   needsTerms?: boolean; termsVersion?: number; pendingReview?: { id: number; title: string; kind: string; icon: string | null } | null;
   openTopup: { id: string; status: 'draft' | 'pending'; amount: number } | null;
 };

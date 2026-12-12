@@ -11,6 +11,7 @@ import { SeasonEffects } from './ui/Decor';
 import { Support } from './screens/Support';
 import { CategoryScreen, ProductScreen } from './screens/Catalog';
 import { LegalScreen, ReviewSheet, ReviewsScreen, TermsGate } from './screens/Trust';
+import { Splash, SubscribeGate } from './screens/Brand';
 // Админка грузится отдельным файлом только у админа: покупатель не скачивает её код.
 const Admin = lazy(() => import('./screens/Admin').then((m) => ({ default: m.Admin })));
 import { Buy } from './screens/Buy';
@@ -47,7 +48,13 @@ function App() {
   const theme = useTheme();
   const toast = useToastState();
   useKeyboardFlag();
-  const [lang, setLangState] = useState<Lang>(() => (readLocal('dk-lang') as Lang) || 'ru');
+  // Язык: сохранённый на телефоне → из Telegram; после входа — тот, что выбран в боте (сервер главный).
+  const [lang, setLangState] = useState<Lang>(() => {
+    const saved = readLocal('dk-lang') as Lang;
+    if (saved === 'ru' || saved === 'tj' || saved === 'en') return saved;
+    const code = (tg?.initDataUnsafe?.user as { language_code?: string } | undefined)?.language_code ?? navigator.language ?? '';
+    return code.startsWith('tg') ? 'tj' : /^(ru|uk|be|kk|uz)/.test(code) || !code ? 'ru' : 'en';
+  });
   const [me, setMe] = useState<Me | null>(null);
   const [reviewDone, setReviewDone] = useState<Set<number>>(() => new Set());
   // Оформление и баннеры грузим без входа — первый экран сразу в стиле сезона.
@@ -61,11 +68,14 @@ function App() {
   const t = dictionaries[lang];
 
   const reloadMe = useCallback(() => {
-    api<Me>('/me').then((value) => { setMe(value); setError(null); }).catch((e) => setError(e));
+    api<Me>('/me').then((value) => {
+      setMe(value); setError(null);
+      if (value.user.lang_chosen && value.user.lang !== readLocal('dk-lang')) { setLangState(value.user.lang); writeLocal('dk-lang', value.user.lang); }
+    }).catch((e) => setError(e));
   }, []);
   useEffect(reloadMe, [reloadMe]);
   useOnResume(reloadMe);
-  useEffect(() => { document.documentElement.lang = lang === 'tj' ? 'tg' : 'ru'; }, [lang]);
+  useEffect(() => { document.documentElement.lang = lang === 'tj' ? 'tg' : lang; }, [lang]);
   const setLang = (value: Lang) => { setLangState(value); writeLocal('dk-lang', value); void api('/me', { method: 'PATCH', body: { lang: value } }).catch(() => {}); };
 
   // Нативная кнопка «Назад» Telegram на внутренних экранах.
@@ -114,6 +124,10 @@ function App() {
   if (me!.needsTerms && first !== 'legal') {
     return <AppContext.Provider value={ctx}><div className="app"><TermsGate version={me!.termsVersion ?? 1} done={reloadMe} />{toast.node}</div></AppContext.Provider>;
   }
+  // Обязательная подписка на канал (сервер тоже не даст купить без неё). Правила и поддержка доступны.
+  if (!me!.subscription.ok && !['legal', 'support'].includes(first)) {
+    return <AppContext.Provider value={ctx}><div className="app"><SubscribeGate channel={me!.subscription.channel} done={reloadMe} />{toast.node}</div></AppContext.Provider>;
+  }
   const review = me!.pendingReview;
   const showReview = !!review && !reviewDone.has(review.id) && !['wallet', 'admin', 'legal'].includes(first) && !(first === 'support');
 
@@ -143,4 +157,4 @@ function App() {
   </AppContext.Provider>;
 }
 
-createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictMode>);
+createRoot(document.getElementById('root')!).render(<StrictMode><App /><Splash /></StrictMode>);

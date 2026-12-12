@@ -6,11 +6,13 @@ import { signInitData } from '../server/auth.ts';
 import { loadConfig } from '../server/config.ts';
 import { createPool, migrate, type Db } from '../server/db.ts';
 import type { Notifier } from '../server/notify.ts';
+import { createMembership } from '../server/membership.ts';
 
 export const BOT_TOKEN = '123456:TEST_TOKEN_abcdefghijklmnopqrstuvwxyz';
 export const ADMIN = '900000001';
 
-export async function setup(env: Record<string, string> = {}) {
+/** members — кто «подписан» на канал (фейковый Telegram); null — проверка подписки выключена. */
+export async function setup(env: Record<string, string> = {}, members: Set<string> | null = null) {
   const url = process.env.TEST_DATABASE_URL ?? 'postgres://postgres@127.0.0.1:5432/dukoncha_test';
   const reset = createPool(url);
   await reset.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public;');
@@ -30,7 +32,13 @@ export async function setup(env: Record<string, string> = {}) {
     async reviewCreated(id) { events.push('review:' + id); },
   };
   const config = loadConfig({ DATABASE_URL: url, BOT_TOKEN, ADMIN_IDS: ADMIN, SESSION_SECRET: 'x'.repeat(40), NODE_ENV: 'test', ...env });
-  const server = createApp(db, config, notifier).listen(0, '127.0.0.1');
+  const lookups = { count: 0, fail: false };
+  const membership = members ? createMembership(db, async (_channel, userId) => {
+    lookups.count++;
+    if (lookups.fail) throw new Error('Bad Request: member list is inaccessible');
+    return { status: members.has(userId) ? 'member' : 'left' };
+  }, () => {}) : undefined;
+  const server = createApp(db, config, notifier, { membership }).listen(0, '127.0.0.1');
   await new Promise((resolve) => server.once('listening', resolve));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`;
 
@@ -51,7 +59,7 @@ export async function setup(env: Record<string, string> = {}) {
   // Каждый чек — разная картинка: одинаковый файл к двум заявкам сервер справедливо отклоняет как повторный.
   const receipts = await Promise.all(Array.from({ length: 30 }, () => uniqueReceipt()));
   let next = 0;
-  return { db, base, events, login, get receipt() { return receipts[next++ % receipts.length]; }, uniqueReceipt, key: () => randomUUID(), async close() { server.close(); await db.end(); } };
+  return { db, base, events, login, lookups, get receipt() { return receipts[next++ % receipts.length]; }, uniqueReceipt, key: () => randomUUID(), async close() { server.close(); await db.end(); } };
 }
 
 /** Случайный «чек» как скриншот банка: зелёная шапка, сумма, строки текста. Каждый вызов — другой перевод. */

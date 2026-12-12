@@ -461,3 +461,41 @@ button.row:active, a.row:active { background: var(--fill); }
 /* 2FA */
 .otp-input { letter-spacing: .5em; text-align: center; font: 600 26px/32px var(--font); font-variant-numeric: tabular-nums; }
 .secret-box { font: 600 15px/22px ui-monospace, "SF Mono", Menlo, monospace; word-break: break-all; background: var(--fill); border-radius: 14px; padding: var(--s3); user-select: all; }
+
+/* ---------- Бренд: логотип и заставка (DESIGN.md §2, «Заставка») ---------- */
+.brand-mark .bm-d { fill: var(--brand-cream); }
+.brand-mark .bm-awning, .brand-mark .bm-box { fill: var(--brand-navy); }
+.brand-mark.animated .bm-d, .brand-mark.animated .bm-awning, .brand-mark.animated .bm-box { transform-box: fill-box; }
+.brand-mark.animated .bm-d { transform-origin: 50% 55%; animation: bm-pop 560ms cubic-bezier(.2, 1.35, .35, 1) both; }
+.brand-mark.animated .bm-awning { transform-origin: 50% 0; animation: bm-drop 520ms cubic-bezier(.25, 1.45, .4, 1) 260ms both; }
+.brand-mark.animated .bm-box { transform-origin: 50% 100%; animation: bm-rise 420ms cubic-bezier(.2, .9, .3, 1) 360ms both; }
+.brand-mark.animated .bm-shine { animation: bm-shine 700ms cubic-bezier(.4, 0, .2, 1) 820ms both; }
+@keyframes bm-pop { from { opacity: 0; transform: scale(.55); } to { opacity: 1; transform: scale(1); } }
+@keyframes bm-drop { from { transform: translateY(-115%) scaleY(.6); } to { transform: none; } }
+@keyframes bm-rise { from { transform: scaleY(0); } to { transform: none; } }
+@keyframes bm-shine { from { transform: skewX(-18deg) translateX(0); } to { transform: skewX(-18deg) translateX(1150px); } }
+
+.splash {
+  position: fixed; inset: 0; z-index: 1000; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--s4);
+  background: radial-gradient(120% 70% at 50% 42%, var(--brand-navy-2) 0%, var(--brand-navy) 62%);
+  transition: opacity 320ms ease, transform 320ms ease;
+}
+.splash.out { opacity: 0; transform: scale(1.04); pointer-events: none; }
+.splash-glow {
+  position: absolute; width: 280px; height: 280px; border-radius: 50%; top: calc(50% - 190px);
+  background: radial-gradient(circle, rgba(29, 155, 240, .45) 0%, rgba(29, 155, 240, 0) 65%);
+  animation: sp-glow 1100ms ease-out 560ms both;
+}
+@keyframes sp-glow { 0% { opacity: 0; transform: scale(.6); } 45% { opacity: 1; } 100% { opacity: .35; transform: scale(1.15); } }
+.splash .brand-mark { position: relative; filter: drop-shadow(0 10px 30px rgba(0, 0, 0, .35)); }
+.splash-word { position: relative; display: flex; color: var(--brand-cream); font: 700 32px/38px var(--font); letter-spacing: -.01em; }
+.splash-word span { display: inline-block; animation: sp-letter 420ms cubic-bezier(.2, .8, .2, 1) both; }
+@keyframes sp-letter { from { opacity: 0; transform: translateY(10px); filter: blur(4px); } to { opacity: 1; transform: none; filter: none; } }
+.splash-tag { position: relative; color: var(--brand-cream); opacity: 0; font: 500 13px/18px var(--font); letter-spacing: .08em; animation: sp-tag 500ms ease 1050ms forwards; }
+@keyframes sp-tag { to { opacity: .55; } }
+@media (prefers-reduced-motion: reduce) { .splash { display: none; } }
+
+/* ---------- Обязательная подписка ---------- */
+.sub-hero { border-radius: var(--r-card); overflow: hidden; aspect-ratio: 16 / 9; background: var(--brand-navy); }
+.sub-hero video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.perk { display: flex; align-items: center; gap: var(--s3); min-height: 40px; }
