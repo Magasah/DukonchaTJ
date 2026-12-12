@@ -8,6 +8,7 @@ import { fill } from '../i18n';
 import { date, num, tjs } from '../lib/format';
 import { invalidate, useQuery } from '../lib/hooks';
 import { haptic, openLink } from '../lib/telegram';
+import { COIN, CoinAmount } from './CoinsRow';
 import { Button, Card, CopyButton, Empty, ErrorState, Group, Icon, Row, Screen, Skeleton, Status, Tile, errorText, useApp } from '../ui';
 
 type Rules = { cashbackBps: number; maxSpendBps: number; referrerReward: number; inviteeReward: number; referralMinOrder: number; reviewReward: number; expireDays: number };
@@ -26,12 +27,6 @@ export type Giveaway = {
 };
 
 const pct = (bps: number) => `${bps / 100}%`;
-export const COIN = '/brand/tanga/coin.svg';
-
-/** Монета + число танга (в балансе, в строках). */
-export function CoinAmount({ n, sign }: { n: number; sign?: boolean }) {
-  return <span className="coin-amount num"><img src={COIN} alt="" />{sign && n > 0 ? '+' : ''}{num(n)}</span>;
-}
 
 /** Всплывающая награда «+N танга» поверх экрана. */
 function RewardPop({ n, onDone }: { n: number; onDone(): void }) {
@@ -257,11 +252,3 @@ export function GiveawayScreen({ id }: { id: number }) {
     </Group>}
   </Screen>;
 }
-
-/** Строка «Танга» для главной и профиля. */
-export function CoinsRow() {
-  const { t, me } = useApp();
-  if (!me.coinsEnabled) return null;
-  return <Row href="#/coins" icon={<Tile img={COIN} tone="plain" />} title={t.coinsTitle} sub={t.earnCoins} value={<CoinAmount n={me.coins} />} />;
-}
-

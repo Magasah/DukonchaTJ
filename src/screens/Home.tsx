@@ -3,7 +3,7 @@ import { Badge, Button, Group, Icon, Row, Screen, Tile, useApp } from '../ui';
 import { Banners } from '../ui/Banners';
 import { Garland } from '../ui/Decor';
 import { CategoryStrip, QuickBuy } from './Catalog';
-import { CoinsRow } from './Coins';
+import { CoinsRow } from './CoinsRow';
 import { Footer, TrustBlock } from './Trust';
 
 export function Home({ decor }: { decor: boolean }) {

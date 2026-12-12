@@ -1,7 +1,7 @@
 import type { Lang } from '../i18n';
 import { tjs } from '../lib/format';
 import { openLink } from '../lib/telegram';
-import { CoinsRow } from './Coins';
+import { CoinsRow } from './CoinsRow';
 import { Avatar } from '../ui/Avatar';
 import { Badge, Group, Row, Screen, Segmented, Switch, Tile, useApp } from '../ui';
 import { docTitle, legalDocs } from '../legal';

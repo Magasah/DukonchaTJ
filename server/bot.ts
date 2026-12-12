@@ -128,7 +128,11 @@ export function createBot(db: Db, config: Config): BotHandle {
 
   /* ---------- язык и подписка покупателя ---------- */
   const membership = createMembership(db, (channel, userId) => bot.api.getChatMember(channel, Number(userId)),
-    (message) => { console.warn('membership:', message); });
+    (message) => {
+      console.warn('membership:', message);
+      // Админу — только то, что требует действия (membership сам ограничивает частоту: не чаще раза в час).
+      void Promise.all(admins.map((chat) => bot.api.sendMessage(chat, `⚠️ <b>Проверка подписки</b>\n${esc(message)}`, { parse_mode: 'HTML' }).catch(() => {})));
+    });
   const langOf = async (userId: string): Promise<BotLang> => asLang((await db.query('SELECT lang FROM users WHERE id=$1', [userId])).rows[0]?.lang);
 
   async function tellUser(userId: string, text: string | ((lang: BotLang) => string), path = '') {
@@ -237,7 +241,7 @@ export function createBot(db: Db, config: Config): BotHandle {
       // Не чаще раза в 5 минут: при массовом сбое админ получит одно сообщение, а не тысячу.
       if (Date.now() - lastErrorAlert < 5 * 60_000) return;
       lastErrorAlert = Date.now();
-      await Promise.all(admins.map((chat) => bot.api.sendMessage(chat, `🚨 <b>Сбой на сервере</b>\n<code>${esc(text.slice(0, 500))}</code>\n\nПодробности: <code>journalctl -u dukoncha -n 100</code>`, { parse_mode: 'HTML' }).catch(() => {})));
+      await Promise.all(admins.map((chat) => bot.api.sendMessage(chat, `🚨 <b>Сбой на сервере</b>\n<code>${esc(text.slice(0, 500))}</code>\n\nПодробности: Railway → сервис → Deploy Logs`, { parse_mode: 'HTML' }).catch(() => {})));
     },
     async orderUpdated(id) {
       const card = await orderCard(id);

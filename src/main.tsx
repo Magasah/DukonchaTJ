@@ -1,4 +1,3 @@
-import { CoinsScreen, GiveawayScreen, GiveawaysScreen } from './screens/Coins';
 import { StrictMode, Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles/tokens.css';
@@ -9,17 +8,31 @@ import { go, useKeyboardFlag, useOnResume, useRoute } from './lib/hooks';
 import { initTelegram, normalizeLaunchUrl, paintChrome, tg } from './lib/telegram';
 import { AppContext, Button, ErrorState, Icon, Skeleton, TabBar, useToastState, type AppConfig, type Banner, type Me } from './ui';
 import { SeasonEffects } from './ui/Decor';
-import { Support } from './screens/Support';
 import { CategoryScreen, ProductScreen } from './screens/Catalog';
 import { LegalScreen, ReviewSheet, ReviewsScreen, TermsGate } from './screens/Trust';
 import { Splash, SubscribeGate } from './screens/Brand';
 // Админка грузится отдельным файлом только у админа: покупатель не скачивает её код.
 const Admin = lazy(() => import('./screens/Admin').then((m) => ({ default: m.Admin })));
-import { Buy } from './screens/Buy';
 import { Home } from './screens/Home';
-import { OrderDetail, Orders } from './screens/Orders';
-import { Profile, type ThemeMode } from './screens/Profile';
-import { TopUp, Wallet } from './screens/Wallet';
+import type { ThemeMode } from './screens/Profile';
+
+// Экраны кроме главной и каталога грузятся отдельно — первый запуск быстрее. После загрузки главной они подгружаются в фоне.
+const screens = {
+  buy: () => import('./screens/Buy'), orders: () => import('./screens/Orders'), wallet: () => import('./screens/Wallet'),
+  profile: () => import('./screens/Profile'), support: () => import('./screens/Support'), coins: () => import('./screens/Coins'),
+};
+const Buy = lazy(() => screens.buy().then((m) => ({ default: m.Buy })));
+const Orders = lazy(() => screens.orders().then((m) => ({ default: m.Orders })));
+const OrderDetail = lazy(() => screens.orders().then((m) => ({ default: m.OrderDetail })));
+const Wallet = lazy(() => screens.wallet().then((m) => ({ default: m.Wallet })));
+const TopUp = lazy(() => screens.wallet().then((m) => ({ default: m.TopUp })));
+const Profile = lazy(() => screens.profile().then((m) => ({ default: m.Profile })));
+const Support = lazy(() => screens.support().then((m) => ({ default: m.Support })));
+const CoinsScreen = lazy(() => screens.coins().then((m) => ({ default: m.CoinsScreen })));
+const GiveawaysScreen = lazy(() => screens.coins().then((m) => ({ default: m.GiveawaysScreen })));
+const GiveawayScreen = lazy(() => screens.coins().then((m) => ({ default: m.GiveawayScreen })));
+const prefetch = () => Object.values(screens).forEach((load) => void load().catch(() => {}));
+if ('requestIdleCallback' in window) requestIdleCallback(prefetch, { timeout: 4000 }); else setTimeout(prefetch, 2500);
 
 normalizeLaunchUrl();
 initTelegram();
@@ -158,7 +171,7 @@ function App() {
   }
   return <AppContext.Provider value={ctx}>
     <div className="app">
-      {screen}
+      <Suspense fallback={<main className="screen"><Skeleton height={120} /><Skeleton height={240} /></main>}>{screen}</Suspense>
       {isTab && <TabBar active={first} />}
       {effects && <SeasonEffects season={season} />}
       {showReview && <ReviewSheet order={review!} onClose={() => { setReviewDone((d) => new Set(d).add(review!.id)); reloadMe(); }} />}

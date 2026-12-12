@@ -1,3 +1,4 @@
+import compression from 'compression';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -130,6 +131,13 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
     appCache = { value, until: Date.now() + 3000 };
     return value;
   };
+
+  // Сжатие gzip/br: статика и публичные данные (каталог, отзывы, настройки). Ответы с личными данными не сжимаем (защита от BREACH).
+  const publicApi = /^\/api\/(shop|catalog|reviews|config)(\/|$)/;
+  app.use(compression({
+    threshold: 1024,
+    filter: (req, res) => (!req.path.startsWith('/api/') || publicApi.test(req.path)) && !/^image\/|^video\/|^audio\//.test(String(res.getHeader('Content-Type') ?? '')) && compression.filter(req, res),
+  }));
 
   // Заголовки безопасности на каждый ответ.
   const csp = [

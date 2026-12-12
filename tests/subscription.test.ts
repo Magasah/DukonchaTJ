@@ -68,3 +68,16 @@ test('тексты бота: все языки, подстановки, прич
   assert.equal(reasonText('en', 'Деньги не поступили'), 'Payment not received');
   assert.equal(reasonText('tj', 'Своя причина'), 'Своя причина');
 });
+
+test('проверка подписки: сетевой сбой повторяется и не тревожит админа; ошибка настройки — одно сообщение в час', async () => {
+  const { createMembership } = await import('../server/membership.ts');
+  const alerts: string[] = [];
+  let calls = 0;
+  const flaky = createMembership(h.db, async () => { if (calls++ === 0) throw Object.assign(new Error("Network request for 'getChatMember' failed!"), { name: 'HttpError' }); return { status: 'member' }; }, (m) => alerts.push(m));
+  assert.equal(await flaky.isMember('DukonchaTJ', '1'), true, 'со второй попытки получилось');
+  assert.equal(alerts.length, 0);
+  const setup = createMembership(h.db, async () => { throw Object.assign(new Error('Bad Request: member list is inaccessible'), { name: 'GrammyError', error_code: 400 }); }, (m) => alerts.push(m));
+  for (let i = 0; i < 5; i++) assert.equal(await setup.isMember('DukonchaTJ', '1'), null);
+  assert.equal(alerts.length, 1);
+  assert.match(alerts[0], /админом канала/);
+});

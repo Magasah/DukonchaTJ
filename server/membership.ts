@@ -15,18 +15,51 @@ const MEMBER = new Set(['creator', 'administrator', 'member']);
 const TRUST_YES_MS = 30 * 60_000;   // подписан — перепроверяем раз в 30 минут
 const TRUST_NO_MS = 15_000;         // не подписан — смотрим снова почти сразу (вдруг уже подписался)
 
+/**
+ * Ошибка Telegram: сетевой сбой (временно, повторяем) или настройка (бот не админ канала — сообщаем админу).
+ * grammY: HttpError — сеть/таймаут, GrammyError — ответ Telegram с error_code.
+ */
+function kind(error: unknown): 'network' | 'setup' {
+  const e = error as { name?: string; error_code?: number; message?: string };
+  if (e?.name === 'GrammyError' || typeof e?.error_code === 'number') return 'setup';
+  return 'network';
+}
+
 export function createMembership(db: Db, lookup: ChatMemberLookup | null, onError: (message: string) => void = console.warn): Membership {
-  let lastError = 0;
+  const lastAlert = new Map<string, number>();
+  let networkFails: number[] = [];
+  /** Запрос с одним повтором при сетевом сбое и таймаутом 5 с. */
+  async function ask(channel: string, userId: string) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const m = await Promise.race([lookup!('@' + channel, userId),
+          new Promise<never>((_, reject) => setTimeout(() => reject(Object.assign(new Error('timeout 5s'), { name: 'HttpError' })), 5000).unref?.())]);
+        return MEMBER.has(m.status) || (m.status === 'restricted' && m.is_member === true);
+      } catch (error) {
+        if (attempt === 0 && kind(error) === 'network') { await new Promise((r) => setTimeout(r, 400)); continue; }
+        throw error;
+      }
+    }
+  }
+  /** Сообщаем только о том, что требует действия: настройка — раз в час; сеть — если сбоит долго (5+ раз за 10 минут). */
+  function report(channel: string, error: unknown) {
+    const now = Date.now();
+    if (kind(error) === 'setup') {
+      if (now - (lastAlert.get('setup:' + channel) ?? 0) < 3600_000) return;
+      lastAlert.set('setup:' + channel, now);
+      onError(`бот не может проверить подписку на @${channel}: ${(error as Error).message}. Добавьте бота админом канала (права можно минимальные).`);
+      return;
+    }
+    networkFails = [...networkFails.filter((t) => now - t < 600_000), now];
+    if (networkFails.length < 5 || now - (lastAlert.get('network') ?? 0) < 3600_000) return;
+    lastAlert.set('network', now);
+    onError(`Telegram не отвечает на проверку подписки (${networkFails.length} сбоев за 10 минут): ${(error as Error).message}. Покупателей пока пускаем без проверки.`);
+  }
   return {
     async isMember(channel, userId) {
       if (!lookup) return null;
-      try {
-        const m = await lookup('@' + channel, userId);
-        return MEMBER.has(m.status) || (m.status === 'restricted' && m.is_member === true);
-      } catch (error) {
-        onError(`подписку на @${channel} проверить не удалось: ${(error as Error).message}. Сделайте бота админом канала.`);
-        return null;
-      }
+      try { return await ask(channel, userId); }
+      catch (error) { report(channel, error); return null; }
     },
     async check(userId, channel, force = false) {
       if (!channel || !lookup) return true;
@@ -38,11 +71,10 @@ export function createMembership(db: Db, lookup: ChatMemberLookup | null, onErro
       }
       let member: boolean;
       try {
-        const m = await lookup('@' + channel, userId);
-        member = MEMBER.has(m.status) || (m.status === 'restricted' && m.is_member === true);
+        member = await ask(channel, userId);
       } catch (error) {
-        // Бот не админ в канале или Telegram недоступен: не запираем всех покупателей из-за настройки, но громко пишем в лог.
-        if (Date.now() - lastError > 60_000) { lastError = Date.now(); onError(`подписку проверить не удалось (@${channel}): ${(error as Error).message}. Сделайте бота админом канала.`); }
+        // Telegram недоступен или бот не админ: не запираем покупателей. Если раньше знали, что подписан, — так и считаем.
+        report(channel, error);
         return true;
       }
       await db.query('UPDATE users SET channel_member=$2, channel_checked=now() WHERE id=$1', [userId, member]);
