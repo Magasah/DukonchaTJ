@@ -40,6 +40,6 @@ export function Home({ decor }: { decor: boolean }) {
       <Row icon={<Tile icon="bag" tone="green" />} title={t.how2} />
       <Row icon={<Tile icon="check" tone="indigo" />} title={t.how3} />
     </Group>
-    <Footer contacts={me.app.contacts} />
+    <Footer contacts={me.app.contacts} seller={me.app.seller} />
   </Screen>;
 }

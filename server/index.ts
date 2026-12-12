@@ -4,6 +4,7 @@ import { createApp } from './app.ts';
 import { createBot } from './bot.ts';
 import { logNotifier } from './notify.ts';
 import { startRateTimer } from './rates.ts';
+import { startJobs } from './jobs.ts';
 
 const config = loadConfig();
 const db = createPool(config.databaseUrl);
@@ -26,10 +27,15 @@ server.maxHeadersCount = 60;
 
 // Неожиданная ошибка — в лог и аккуратный перезапуск менеджером процессов (systemd/pm2), а не работа в сломанном состоянии.
 process.on('unhandledRejection', (error) => { console.error('unhandledRejection', error); });
-process.on('uncaughtException', (error) => { console.error('uncaughtException', error); void shutdown('uncaughtException', 1); });
+process.on('uncaughtException', (error) => {
+  console.error('uncaughtException', error);
+  const alert = bot ? bot.notifier.serverError('uncaughtException: ' + error.message).catch(() => {}) : Promise.resolve();
+  void alert.finally(() => shutdown('uncaughtException', 1));
+});
 
 if (bot) await bot.start();
 startRateTimer(db);
+startJobs(db, bot?.alerts ?? null);   // черновики, напоминания админу, отчёт за день
 
 async function shutdown(signal: string, code = 0) {
   console.log(signal, '→ останавливаюсь');

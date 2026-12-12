@@ -1,6 +1,7 @@
 /**
  * Юридические тексты. Формат: «## Заголовок», абзацы, строки «• …», **жирный».
- * ВАЖНО для владельца: впишите свои данные в [квадратных скобках] и покажите текст юристу.
+ * Данные продавца ({seller}) и контакты ({email}, {telegram}) подставляются из Админки → «Оформление и режимы».
+ * Перед запуском покажите текст юристу.
  * Меняете смысл правил — поднимите TERMS_VERSION в server/app.ts, и все покупатели примут их заново.
  */
 export const LEGAL_UPDATED = '11.12.2026';
@@ -59,8 +60,8 @@ const terms = `Настоящие Правила — публичная офер
 Сначала напишите в поддержку — мы отвечаем в течение 24 часов, обычно за 5–15 минут. Если спор не решён, он рассматривается по законодательству Республики Таджикистан.
 
 ## 10. Продавец
-[ФИО или название ИП / ООО], [ИНН], [город].
-Почта: mcodetajik@gmail.com · Telegram: @vvewrix
+{seller}
+Почта: {email} · Telegram: @{telegram}
 
 Магазин может менять Правила. Новая редакция действует с момента публикации. Перед следующей покупкой приложение попросит принять её.`;
 
@@ -74,7 +75,7 @@ const terms_tj = `Ин Қоидаҳо — офертаи оммавии мағо
 • Агар мағоза фармоишро иҷро карда натавонад, пул пурра ба бақия бармегардад. Моли рақамии иҷрошуда баргардонида намешавад.
 • Қаллобӣ, расиди қалбакӣ ва корти бегона манъ аст — аккаунт баста мешавад.
 • Ҷавобгарии мағоза бо маблағи фармоиш маҳдуд аст. Баҳсҳо мувофиқи қонунгузории Ҷумҳурии Тоҷикистон баррасӣ мешаванд.
-Почта: mcodetajik@gmail.com · Telegram: @vvewrix`;
+Почта: {email} · Telegram: @{telegram}`;
 
 const privacy = `## Какие данные мы получаем
 • От Telegram при входе: ID, имя, username, фото профиля, язык, наличие Premium. **Номер телефона и почту Telegram не передаёт, и мы их не собираем.**
@@ -100,7 +101,7 @@ const privacy = `## Какие данные мы получаем
 ## Публичные отзывы
 В отзыве показываются ваше имя и первая буква фамилии, без username.
 
-Контакты: mcodetajik@gmail.com · Telegram: @vvewrix`;
+Контакты: {email} · Telegram: @{telegram}`;
 
 const privacy_tj = `• Ҳангоми вуруд аз Telegram мо ID, ном, username, акси профил ва забонро мегирем. Рақами телефон ва почтаро ҷамъ намекунем.
 • Маълумоти фармоишҳо, пардохтҳо, расидҳо ва паёмҳои дастгирӣ барои иҷрои фармоиш ва ҳифз аз қаллобӣ нигоҳ дошта мешаванд.
@@ -166,7 +167,7 @@ export const legalDocs: LegalDoc[] = [
 • A delivered order is final. If we cannot deliver, the money returns to your balance.
 • Fraud, chargebacks and fake receipts lead to blocking and, where required, reporting to the authorities.
 ## Contacts
-• Support: @vvewrix · mcodetajik@gmail.com`, title: 'Правила и оферта', title_tj: 'Қоидаҳо ва оферта', body: terms, body_tj: terms_tj },
+• Support: @{telegram} · {email}`, title: 'Правила и оферта', title_tj: 'Қоидаҳо ва оферта', body: terms, body_tj: terms_tj },
   { id: 'privacy', title_en: 'Privacy Policy', body_en: `${enNote}
 ## What we store
 • Your Telegram ID, name, username and language — to run your account.
@@ -187,9 +188,17 @@ export const legalDocs: LegalDoc[] = [
   { id: 'safety', title_en: 'Purchase safety', body_en: `${enNote}
 ## Stay safe
 • Never share passwords or codes from SMS / Telegram with anyone, including “support”.
-• Our support is only @vvewrix and the chat inside the app.
+• Our support is only @{telegram} and the chat inside the app.
 • Check the recipient username or ID before paying — deliveries go exactly where you specify.
 • Transfer the exact amount shown and upload the receipt of that transfer only.`, title: 'Безопасность покупок', title_tj: 'Бехатарии харид', body: safety, body_tj: safety_tj },
 ];
 
 export const docTitle = (d: LegalDoc, lang: 'ru' | 'tj' | 'en') => (lang === 'tj' ? d.title_tj : lang === 'en' ? d.title_en : d.title);
+
+export type LegalVars = { seller?: { name: string; inn: string; city: string }; contacts?: { email: string; telegram: string } };
+/** Подставить реквизиты продавца и контакты из настроек. Пока не заполнены — явно пишем, что их нет. */
+export function fillLegal(text: string, v: LegalVars) {
+  const s = v.seller;
+  const seller = s?.name ? [s.name, s.inn && `ИНН ${s.inn}`, s.city].filter(Boolean).join(', ') + '.' : 'Данные продавца будут опубликованы здесь.';
+  return text.replace(/\{seller\}/g, seller).replace(/\{email\}/g, v.contacts?.email || 'mcodetajik@gmail.com').replace(/\{telegram\}/g, v.contacts?.telegram || 'vvewrix');
+}

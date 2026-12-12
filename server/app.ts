@@ -8,6 +8,7 @@ import { base32, checkTotp, cleanImage, decrypt, encrypt, limiter, readAdminProo
 import { randomBytes } from 'node:crypto';
 import type { Membership } from './membership.ts';
 import { loadShedder, lruCache, semaphore } from './guard.ts';
+import { audienceSize, createBroadcast, listBroadcasts, stopBroadcast, validate as validateBroadcast } from './broadcast.ts';
 import { safe, type Notifier } from './notify.ts';
 import { catalog, quote, validatePricing, type Kind } from './pricing.ts';
 import {
@@ -147,6 +148,11 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
   extra?.(app);   // вебхук бота подключается до JSON-парсера API
 
   /* ---------- публичное ---------- */
+  // Для мониторинга (UptimeRobot, BetterStack): живы ли сервер и база. Без подробностей наружу.
+  app.get('/healthz', route(async (_req, res) => {
+    try { await db.query('SELECT 1'); res.set('Cache-Control', 'no-store').json({ ok: true }); }
+    catch { res.status(503).json({ ok: false }); }
+  }));
   app.get('/media/:id', route(async (req, res) => {
     const id = uuidId(req);
     let row = mediaCache.get(id);
@@ -163,7 +169,7 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
   app.get('/api/config', route(async (_req, res) => {
     if (!configCache || configCache.until < Date.now()) {
       const s = await appSettings();
-      configCache = { body: { season: s.season, effects: s.effects, maintenance: s.maintenance, maintenanceText: s.maintenanceText, contacts: s.contacts, termsVersion: TERMS_VERSION, banners: await liveBanners(db, s.season) }, until: Date.now() + 10_000 };
+      configCache = { body: { season: s.season, effects: s.effects, maintenance: s.maintenance, maintenanceText: s.maintenanceText, contacts: s.contacts, seller: s.seller, termsVersion: TERMS_VERSION, banners: await liveBanners(db, s.season) }, until: Date.now() + 10_000 };
     }
     res.json(configCache.body);
   }));
@@ -221,7 +227,7 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
     const subscription = { channel, ok: channel ? await membership!.check(req.userId, channel) : true };
     res.json({ user, balance: bal, isAdmin: req.isAdmin, openTopup: open, support: pricing.support, supportUnread: unread.rows[0].n, botUsername: botUsername(),
       pendingReview: review, subscription, termsVersion: TERMS_VERSION, needsTerms: !req.isAdmin && user.terms_version < TERMS_VERSION,
-      app: { season: s.season, effects: s.effects, maintenance: s.maintenance, maintenanceText: s.maintenanceText, supportGreeting: s.supportGreeting, contacts: s.contacts, requiredChannel: s.requiredChannel } });
+      app: { season: s.season, effects: s.effects, maintenance: s.maintenance, maintenanceText: s.maintenanceText, supportGreeting: s.supportGreeting, contacts: s.contacts, requiredChannel: s.requiredChannel, seller: s.seller } });
   }));
   // Принятие правил: подтверждение 18+ и согласие с офертой.
   app.post('/api/me/terms', route(async (req, res) => {
@@ -430,7 +436,7 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
                 FROM topups t JOIN users u ON u.id=t.user_id LEFT JOIN topups s ON s.id=t.receipt_similar WHERE t.status IN ('pending','approved','rejected')
                 ORDER BY (t.status='pending') DESC, COALESCE(t.submitted_at, t.created_at) DESC LIMIT 60`),
       db.query(`SELECT o.id, o.kind, o.units, o.recipient, o.title, o.price, o.cost, o.profit, o.status, o.cancel_reason, o.delivery, o.created_at, o.user_id, u.username, u.first_name,
-                  c.icon, c.delivery AS delivery_mode, c.input_label
+                  c.icon, c.delivery AS delivery_mode, c.input_label, c.input_type
                 FROM orders o JOIN users u ON u.id=o.user_id LEFT JOIN categories c ON c.id=o.category_id ORDER BY (o.status IN ('paid','processing')) DESC, o.id DESC LIMIT 80`),
       db.query(`SELECT
                   (SELECT COUNT(*)::int FROM users) AS users,
@@ -518,6 +524,23 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
   app.put('/api/admin/banners/:id', route(async (req, res) => { configCache = null; res.json(await saveBanner(db, intId(req), req.body ?? {})); }));
   app.post('/api/admin/media', route(async (req, res) => { res.json({ url: await saveMedia(db, await toWebp(req.body, 1600, 1600, 84), 'image/webp') }); }));
 
+  /* ---------- рассылка ---------- */
+  app.get('/api/admin/broadcasts', route(async (_req, res) => {
+    const [list, all, ru, tj, en] = await Promise.all([listBroadcasts(db), audienceSize(db, 'all'), audienceSize(db, 'ru'), audienceSize(db, 'tj'), audienceSize(db, 'en')]);
+    res.json({ list, sizes: { all, ru, tj, en } });
+  }));
+  app.post('/api/admin/broadcasts/test', route(async (req, res) => {
+    const v = validateBroadcast(req.body ?? {});
+    await notifier.broadcastTest(req.userId, v.text, v.withButton);
+    res.json({ ok: true });
+  }));
+  app.post('/api/admin/broadcasts', route(async (req, res) => {
+    const b = await createBroadcast(db, req.userId, req.body ?? {});
+    safe(notifier.broadcastQueued(b.id));
+    res.status(201).json(b);
+  }));
+  app.post('/api/admin/broadcasts/:id/stop', route(async (req, res) => { await stopBroadcast(db, intId(req)); res.json({ ok: true }); }));
+
   app.get('/api/admin/users', route(async (req, res) => { res.json(await searchUsers(db, String(req.query.q ?? '').slice(0, 64))); }));
   app.get('/api/admin/users/:id', route(async (req, res) => { res.json(await userProfile(db, userIdParam(req))); }));
   app.post('/api/admin/users/:id/block', route(async (req, res) => {
@@ -576,6 +599,7 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
     if (['22P02', '22003', '22007', '22008', '22001', '23514', '23502'].includes(e.code ?? '')) return res.status(400).json({ error: 'invalid' });
     if (e.code === '23505') return res.status(409).json({ error: 'conflict' });
     console.error('Request failed:', e.code ?? '', e.message);
+    safe(notifier.serverError(`${e.code ?? ''} ${e.message ?? ''}`.trim()));
     res.status(500).json({ error: 'server' });
   });
   return app;

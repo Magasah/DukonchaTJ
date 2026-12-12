@@ -76,6 +76,11 @@ function App() {
   }, []);
   useEffect(reloadMe, [reloadMe]);
   useOnResume(reloadMe);
+  // Пока приложение открыто — раз в 30 с обновляем баланс и статусы (одобрили чек, выполнили заказ, ответила поддержка).
+  useEffect(() => {
+    const timer = setInterval(() => { if (document.visibilityState === 'visible') reloadMe(); }, 30_000);
+    return () => clearInterval(timer);
+  }, [reloadMe]);
   useEffect(() => { document.documentElement.lang = lang === 'tj' ? 'tg' : lang; }, [lang]);
   const setLang = (value: Lang) => { setLangState(value); writeLocal('dk-lang', value); void api('/me', { method: 'PATCH', body: { lang: value } }).catch(() => {}); };
 

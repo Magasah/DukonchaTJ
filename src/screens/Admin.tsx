@@ -2,15 +2,16 @@ import { useEffect, useState } from 'react';
 import { api, imageUrl } from '../lib/api';
 import { date, num, tjs } from '../lib/format';
 import { useQuery } from '../lib/hooks';
-import { Badge, Button, Card, Empty, ErrorState, Field, Group, Icon, Row, Screen, Segmented, Sheet, Skeleton, Status, Tile, errorText, useApp } from '../ui';
+import { Badge, Button, Card, Empty, ErrorState, Field, Group, Icon, Notice, Row, Screen, Segmented, Sheet, Skeleton, Status, Tile, errorText, useApp } from '../ui';
 import { AppSettingsForm, BannersAdmin, Chat, Chats, ReviewsAdmin, UserProfile, Users } from './AdminMore';
 import { AdminCatalogHome, AdminCategory, AdminProduct } from './AdminCatalog';
 import { SecurityAdmin, TwoFactorGate } from './AdminSecurity';
+import { BroadcastAdmin } from './AdminBroadcast';
 import { kindTile, type Order } from './Orders';
 
 type AdminTopup = { id: string; amount: number; fee: number; pay_amount: number; method_name: string; status: string; reason: string; submitted_at: string; created_at: string; user_id: string; username: string; first_name: string;
   receipt_similar?: string | null; receipt_distance?: number | null; similar_status?: string; similar_other_user?: boolean };
-type AdminOrder = Order & { cost: number; profit: number; user_id: string; username: string; first_name: string; delivery_mode?: string | null; input_label?: string | null };
+type AdminOrder = Order & { cost: number; profit: number; user_id: string; username: string; first_name: string; delivery_mode?: string | null; input_label?: string | null; input_type?: string | null };
 export type Stats = { users: number; users_day: number; revenue: number; profit: number; balances: number; revenue_day: number; pending_topups: number; open_orders: number; unread_chats: number };
 type Overview = { topups: AdminTopup[]; orders: AdminOrder[]; stats: Stats };
 
@@ -19,7 +20,7 @@ const cancelReasons = ['Временно нет в наличии', 'Невер�
 const titles: Record<string, string> = {
   receipts: 'Чеки', orders: 'Заказы', chats: 'Чаты поддержки', chat: 'Чат', users: 'Пользователи', user: 'Профиль',
   banners: 'Баннеры и реклама', prices: 'Цены', methods: 'Реквизиты', settings: 'Оформление и режимы',
-  catalog: 'Товары и категории', category: 'Категория', product: 'Товар', reviews: 'Отзывы', security: 'Безопасность',
+  catalog: 'Товары и категории', category: 'Категория', product: 'Товар', reviews: 'Отзывы', security: 'Безопасность', broadcast: 'Рассылка',
 };
 
 /** Маршруты: admin, admin/receipts, admin/chat/12, admin/user/123… */
@@ -39,18 +40,20 @@ function AdminScreens({ section, id, query }: { section: string; id: string; que
       : section === 'chats' ? <Chats /> : section === 'chat' ? <Chat id={Number(id)} />
       : section === 'users' ? <Users /> : section === 'user' ? <UserProfile id={id} />
       : section === 'banners' ? <BannersAdmin /> : section === 'settings' ? <AppSettingsForm />
-      : section === 'reviews' ? <ReviewsAdmin /> : section === 'security' ? <SecurityAdmin />
+      : section === 'reviews' ? <ReviewsAdmin /> : section === 'security' ? <SecurityAdmin /> : section === 'broadcast' ? <BroadcastAdmin />
       : section === 'catalog' ? <AdminCatalogHome /> : section === 'category' ? <AdminCategory id={id} /> : section === 'product' ? <AdminProduct id={id} categoryId={query.get('cat') ?? ''} />
       : <Empty icon="alert" title="404" />}
   </Screen>;
 }
 
 function AdminHome() {
+  const { me } = useApp();
   const data = useQuery<Overview>('/admin/overview', { poll: 15000 });
   if (data.error && !data.data) return <ErrorState error={data.error} retry={data.reload} />;
   if (!data.data) return <Skeleton height={300} />;
   const s = data.data.stats;
   return <>
+    {!me.app.seller?.name && <a href="#/admin/settings" style={{ textDecoration: 'none' }}><Notice icon="alert" tone="warning">Перед запуском впишите данные продавца (ФИО/ИП, ИНН, город) — они нужны в правилах. Оформление и режимы → Продавец.</Notice></a>}
     <div className="stats">
       <div className="stat"><span className="t-foot">Выручка за сутки</span><b>{tjs(s.revenue_day)}</b></div>
       <div className="stat"><span className="t-foot">Прибыль всего</span><b>{tjs(s.profit)}</b></div>
@@ -70,6 +73,7 @@ function AdminHome() {
       <Row href="#/admin/prices" icon={<Tile icon="tag" tone="green" />} title="Цены и комиссии" />
       <Row href="#/admin/methods" icon={<Tile icon="bank" tone="gray" />} title="Реквизиты и банки" />
       <Row href="#/admin/settings" icon={<Tile icon="sparkles" tone="indigo" />} title="Оформление и режимы" sub="Сезонный стиль, обслуживание" />
+      <Row href="#/admin/broadcast" icon={<Tile icon="send" tone="blue" />} title="Рассылка" sub="Сообщение всем покупателям в бот" />
       <Row href="#/admin/security" icon={<Tile icon="shield" tone="green" />} title="Безопасность" sub="2FA, журнал действий" />
     </Group>
   </>;
@@ -97,6 +101,8 @@ function Queue({ tab }: { tab: 'receipts' | 'orders' }) {
   }
   async function show(id: string) { try { setPhoto(await imageUrl(`/topups/${id}/receipt`)); } catch (error) { toast(errorText(t, error), 'error'); } }
 
+  // «@» только у username Telegram; ID игрока, ID установки, логин Steam — как есть.
+  const recipientText = (o: AdminOrder) => (o.kind === 'stars' || o.kind === 'premium' || o.input_type === 'tg_username' ? '@' : '') + o.recipient;
   const who = (x: { first_name: string; username: string; user_id: string }) => `${x.first_name || 'ID ' + x.user_id}${x.username ? ' @' + x.username : ''}`;
   return <>
 
@@ -117,10 +123,14 @@ function Queue({ tab }: { tab: 'receipts' | 'orders' }) {
     </Group> : <Empty icon="receipt" title="Чеков нет" />)}
 
     {tab === 'orders' && (orders.length ? <Group header={t.orders}>{orders.map((o) =>
-      <Row key={o.id} icon={kindTile(o.kind, o.icon)} onClick={['paid', 'processing'].includes(o.status) ? () => setAct(o) : undefined}
+      <div key={o.id}><Row icon={kindTile(o.kind, o.icon)} onClick={['paid', 'processing'].includes(o.status) ? () => setAct(o) : undefined}
         title={<>№{o.id} · {o.title}</>}
-        sub={<>{o.kind === 'steam' ? o.recipient : '@' + o.recipient} · {who(o)}<br />{tjs(o.price)} · прибыль {tjs(o.profit)} · {date(o.created_at, lang)}</>}
-        trailing={<Status status={o.status} />} />)}
+        sub={<>{recipientText(o)} · {who(o)}<br />{tjs(o.price)} · прибыль {tjs(o.profit)} · {date(o.created_at, lang)}</>}
+        trailing={<Status status={o.status} />} />
+        {['paid', 'processing'].includes(o.status) && <div className="row-actions">
+          {o.status === 'paid' && <Button small variant="secondary" onClick={() => status(o.id, 'processing')}>В работу</Button>}
+          <Button small variant="success" onClick={() => setAct(o)}>Выполнить</Button>
+        </div>}</div>)}
     </Group> : <Empty icon="bag" title={t.noOrders} />)}
 
     {reject && <Sheet title={`Отклонить ${tjs(reject.amount)}?`} onClose={() => setReject(null)}>
@@ -129,7 +139,7 @@ function Queue({ tab }: { tab: 'receipts' | 'orders' }) {
     {act && <Sheet title={`Заказ №${act.id}`} onClose={() => setAct(null)}>
       <Card tight>
         <div className="t-headline">{act.title}</div>
-        {act.recipient && <div className="card-row"><span className="t-sub">{act.kind === 'steam' ? 'Логин Steam' : act.input_label || 'Получатель'}</span><b>{act.kind === 'steam' || act.kind === 'product' ? act.recipient : '@' + act.recipient}</b></div>}
+        {act.recipient && <div className="card-row"><span className="t-sub" style={{ flex: 'none' }}>{act.kind === 'steam' ? 'Логин Steam' : act.input_label || 'Получатель'}</span><b style={{ overflowWrap: 'anywhere', textAlign: 'right' }}>{recipientText(act)}</b></div>}
         <div className="card-row"><span className="t-sub">Оплачено</span><b className="num">{tjs(act.price)}</b></div>
         <div className="card-row"><span className="t-sub">Закупка</span><span className="num">{tjs(act.cost)}</span></div>
         <div className="card-row"><span className="t-sub">Прибыль</span><span className="num" style={{ color: 'var(--success)' }}>{tjs(act.profit)}</span></div>

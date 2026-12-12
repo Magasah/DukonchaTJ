@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api, ApiError, newKey } from '../lib/api';
 import { fill } from '../i18n';
 import { moneyInput, tjs } from '../lib/format';
@@ -16,6 +16,8 @@ export function Checkout({ body, what, recipientText, price: initialPrice, title
   const [price, setPrice] = useState(initialPrice);
   const [pending, setPending] = useStored('order-key', { sig: '', key: '' });
   const missing = Math.max(0, price - me.balance);
+  // Баланс могли пополнить, пока приложение было открыто (админ одобрил чек) — берём свежий при открытии окна.
+  useEffect(() => { reloadMe(); }, [reloadMe]);
 
   async function pay() {
     const sig = JSON.stringify(body);

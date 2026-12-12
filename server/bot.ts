@@ -10,6 +10,8 @@ import { adminReply, userMessage } from './features.ts';
 import { randomUUID } from 'node:crypto';
 import { upsertUser } from './store.ts';
 import { getApp } from './features.ts';
+import { formatBroadcast, nextRecipients, type Audience } from './broadcast.ts';
+import type { AdminAlerts } from './jobs.ts';
 import { createMembership, type Membership } from './membership.ts';
 import { asLang, botLangs, bt, fromTelegram, langName, reasonText, type BotLang } from './botText.ts';
 import { readFileSync } from 'node:fs';
@@ -32,7 +34,7 @@ const cancelReasons: Record<string, string> = {
 const statusText: Record<string, string> = { paid: '🟡 Оплачен, ждёт', processing: '🔵 В работе', done: '✅ Выполнен', cancelled: '❌ Отменён' };
 const kindIcon: Record<string, string> = { stars: '⭐️', premium: '💎', steam: '🎮', product: '🛍' };
 
-export type BotHandle = { notifier: Notifier; membership: Membership; mount(app: Express): void; start(): Promise<void>; stop(): Promise<void>; username(): string };
+export type BotHandle = { notifier: Notifier; membership: Membership; alerts: AdminAlerts; mount(app: Express): void; start(): Promise<void>; stop(): Promise<void>; username(): string };
 
 export function createBot(db: Db, config: Config): BotHandle {
   const bot = new Bot(config.botToken);
@@ -125,6 +127,7 @@ export function createBot(db: Db, config: Config): BotHandle {
       await bot.api.sendMessage(userId, typeof text === 'function' ? text(lang) : text, { parse_mode: 'HTML', reply_markup: appButton(bt(lang, 'openApp'), path) });
     } catch (error) {
       console.warn('user not reachable', userId, (error as Error).message);
+      if ((error as { error_code?: number }).error_code === 403) await db.query('UPDATE users SET bot_blocked=true WHERE id=$1', [userId]).catch(() => {});
     }
   }
 
@@ -184,6 +187,18 @@ export function createBot(db: Db, config: Config): BotHandle {
       const text = `${'⭐️'.repeat(r.rating)}${'☆'.repeat(5 - r.rating)} <b>Новый отзыв</b>\n${esc(r.title)}\n${who(r)}${r.text ? `\n\n«${esc(r.text)}»` : ''}`;
       await Promise.all(admins.map((chat) => bot.api.sendMessage(chat, text, { parse_mode: 'HTML', reply_markup: appButton('Отзывы', 'admin/reviews') })));
     },
+    async broadcastQueued(id) { void runBroadcast(id); },
+    async broadcastTest(adminId, text, withButton) {
+      const lang = await langOf(adminId);
+      await bot.api.sendMessage(adminId, '🧪 <i>Пробная рассылка — видите только вы</i>\n\n' + formatBroadcast(text),
+        { parse_mode: 'HTML', link_preview_options: { is_disabled: true }, reply_markup: withButton ? appButton(bt(lang, 'openShop')) : undefined });
+    },
+    async serverError(text) {
+      // Не чаще раза в 5 минут: при массовом сбое админ получит одно сообщение, а не тысячу.
+      if (Date.now() - lastErrorAlert < 5 * 60_000) return;
+      lastErrorAlert = Date.now();
+      await Promise.all(admins.map((chat) => bot.api.sendMessage(chat, `🚨 <b>Сбой на сервере</b>\n<code>${esc(text.slice(0, 500))}</code>\n\nПодробности: <code>journalctl -u dukoncha -n 100</code>`, { parse_mode: 'HTML' }).catch(() => {})));
+    },
     async orderUpdated(id) {
       const card = await orderCard(id);
       if (!card) return;
@@ -192,6 +207,68 @@ export function createBot(db: Db, config: Config): BotHandle {
       if (o.status === 'processing') await tellUser(o.user_id, (l) => bt(l, 'orderProcessing', { id: o.id, title: esc(o.title) }), `order/${o.id}`);
       if (o.status === 'done') await tellUser(o.user_id, (l) => bt(l, 'orderDone', { id: o.id, title: esc(o.title) }) + (o.delivery ? bt(l, 'orderCode', { code: esc(o.delivery) }) : '') + bt(l, 'orderThanks'), `order/${o.id}`);
       if (o.status === 'cancelled') await tellUser(o.user_id, (l) => bt(l, 'orderCancelled', { id: o.id, reason: esc(reasonText(l, o.cancel_reason)), amount: tjs(o.price) }), `order/${o.id}`);
+    },
+  };
+
+  /* ---------- рассылка: ~20 сообщений в секунду (лимит Telegram — 30), с паузой при 429 и продолжением после перезапуска ---------- */
+  let lastErrorAlert = 0;
+  const running = new Set<number>();
+  async function runBroadcast(id: number) {
+    if (running.has(id)) return;
+    running.add(id);
+    try {
+      for (;;) {
+        const b = (await db.query('SELECT * FROM broadcasts WHERE id=$1', [id])).rows[0];
+        if (!b || b.status !== 'sending') return;
+        const batch = await nextRecipients(db, { audience: b.audience as Audience, cursor: b.cursor });
+        if (!batch.length) {
+          await db.query("UPDATE broadcasts SET status='done', finished_at=now() WHERE id=$1 AND status='sending'", [id]);
+          const fin = (await db.query('SELECT sent, failed, total FROM broadcasts WHERE id=$1', [id])).rows[0];
+          await Promise.all(admins.map((chat) => bot.api.sendMessage(chat, `📣 Рассылка №${id} завершена: доставлено <b>${fin.sent}</b> из ${fin.total}${fin.failed ? `, не доставлено ${fin.failed} (остановили бота)` : ''}.`, { parse_mode: 'HTML' }).catch(() => {})));
+          return;
+        }
+        let sent = 0, failed = 0;
+        const html = formatBroadcast(b.text);
+        for (const u of batch) {
+          for (let attempt = 0; attempt < 3; attempt++) {
+            try {
+              await bot.api.sendMessage(u.id, html, { parse_mode: 'HTML', link_preview_options: { is_disabled: true },
+                reply_markup: b.with_button ? appButton(bt(asLang(u.lang), 'openShop')) : undefined });
+              sent++;
+              break;
+            } catch (error) {
+              const e = error as { error_code?: number; parameters?: { retry_after?: number } };
+              if (e.error_code === 429) { await new Promise((r) => setTimeout(r, ((e.parameters?.retry_after ?? 3) + 1) * 1000)); continue; }
+              if (e.error_code === 403 || e.error_code === 400) await db.query('UPDATE users SET bot_blocked=true WHERE id=$1', [u.id]);
+              failed++;
+              break;
+            }
+          }
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        await db.query('UPDATE broadcasts SET sent=sent+$2, failed=failed+$3, cursor=$4 WHERE id=$1', [id, sent, failed, batch[batch.length - 1].id]);
+      }
+    } catch (error) {
+      console.error('broadcast', id, (error as Error).message);
+    } finally { running.delete(id); }
+  }
+
+  /* ---------- напоминания и отчёт админу ---------- */
+  const alerts: AdminAlerts = {
+    async remindTopup(id, minutes) {
+      const t = (await db.query('SELECT t.pay_amount, t.method_name, u.first_name, u.username, t.user_id FROM topups t JOIN users u ON u.id=t.user_id WHERE t.id=$1', [id])).rows[0];
+      if (!t) return;
+      const text = `⏰ <b>Чек ждёт уже ${minutes >= 60 ? 'час' : minutes + ' мин'}</b>\n${tjs(t.pay_amount)} · ${esc(t.method_name)}\n${who(t)}\n\nПокупатель ждёт — проверьте перевод.`;
+      await Promise.all(admins.map((chat) => bot.api.sendMessage(chat, text, { parse_mode: 'HTML', reply_markup: appButton('Открыть чеки', 'admin/receipts') }).catch(() => {})));
+    },
+    async remindOrder(id, minutes) {
+      const o = (await db.query('SELECT o.title, o.price, u.first_name, u.username, o.user_id FROM orders o JOIN users u ON u.id=o.user_id WHERE o.id=$1', [id])).rows[0];
+      if (!o) return;
+      const text = `⏰ <b>Заказ №${id} не выполнен уже ${minutes >= 60 ? Math.round(minutes / 60) + ' ч' : minutes + ' мин'}</b>\n${esc(o.title)} · ${tjs(o.price)}\n${who(o)}`;
+      await Promise.all(admins.map((chat) => bot.api.sendMessage(chat, text, { parse_mode: 'HTML', reply_markup: appButton('Открыть заказы', 'admin/orders') }).catch(() => {})));
+    },
+    async dailyReport(text) {
+      await Promise.all(admins.map((chat) => bot.api.sendMessage(chat, text, { parse_mode: 'HTML', reply_markup: appButton('Админка', 'admin') }).catch(() => {})));
     },
   };
 
@@ -210,8 +287,11 @@ export function createBot(db: Db, config: Config): BotHandle {
   });
 
   /* ---------- покупатель: язык → подписка → меню (inline-кнопки, всё редактируется на месте) ---------- */
-  const saveUser = (from: NonNullable<Context['from']>) => upsertUser(db, { id: String(from.id), username: from.username ?? '', firstName: from.first_name ?? '',
-    lastName: from.last_name ?? '', photoUrl: '', languageCode: from.language_code ?? '', isPremium: from.is_premium === true });
+  const saveUser = async (from: NonNullable<Context['from']>) => {
+    await upsertUser(db, { id: String(from.id), username: from.username ?? '', firstName: from.first_name ?? '',
+      lastName: from.last_name ?? '', photoUrl: '', languageCode: from.language_code ?? '', isPremium: from.is_premium === true });
+    await db.query('UPDATE users SET bot_blocked=false WHERE id=$1 AND bot_blocked', [String(from.id)]);   // снова пишет боту — снова получает рассылки
+  };
   const userState = async (userId: string) => (await db.query('SELECT lang, lang_chosen, blocked FROM users WHERE id=$1', [userId])).rows[0] as
     { lang: string; lang_chosen: boolean; blocked: boolean } | undefined;
   const channelName = async () => (await getApp(db)).requiredChannel;
@@ -451,11 +531,14 @@ export function createBot(db: Db, config: Config): BotHandle {
   return {
     notifier,
     membership,
+    alerts,
     mount(app) {
       if (useWebhook) app.post('/tg/webhook', express.json({ limit: '1mb' }), webhookCallback(bot, 'express', { secretToken: webhookSecret }));
     },
     async start() {
       await bot.init();
+      // Рассылка, прерванная перезапуском, продолжается с того же места.
+      for (const b of (await db.query("SELECT id FROM broadcasts WHERE status='sending'")).rows) void runBroadcast(b.id);
       if (config.publicUrl.startsWith('https://')) {
         safe(bot.api.setChatMenuButton({ menu_button: { type: 'web_app', text: '🛍 Дӯконча', web_app: { url: config.publicUrl } } }).then(() => {}));
       }

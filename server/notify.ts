@@ -8,6 +8,9 @@ export type Notifier = {
   supportReply(userId: string, text: string): Promise<void>;        // пользователю: ответ оператора
   balanceAdjusted(userId: string, amount: number, note: string): Promise<void>;
   reviewCreated(reviewId: number): Promise<void>;
+  broadcastQueued(broadcastId: number): Promise<void>;                          // запустить рассылку
+  broadcastTest(adminId: string, text: string, withButton: boolean): Promise<void>; // пробная — только себе
+  serverError(text: string): Promise<void>;                                       // админу: сбой на сервере
 };
 
 export const logNotifier: Notifier = {
@@ -19,6 +22,9 @@ export const logNotifier: Notifier = {
   async supportReply(userId) { console.log('[notify] support reply to', userId); },
   async balanceAdjusted(userId, amount) { console.log('[notify] balance adjusted', userId, amount); },
   async reviewCreated(id) { console.log('[notify] review', id); },
+  async broadcastQueued(id) { console.log('[notify] broadcast queued (нет бота — не отправится)', id); },
+  async broadcastTest(adminId) { console.log('[notify] broadcast test to', adminId); },
+  async serverError(text) { console.error('[notify] server error', text); },
 };
 
 /** Уведомление не должно ломать операцию с деньгами: ошибки только логируем. */

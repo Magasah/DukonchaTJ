@@ -12,18 +12,20 @@ export type AppSettings = {
   contacts: { email: string; telegram: string; channel: string; instagram: string; tiktok: string };
   /** Обязательная подписка: username канала без @ (бот должен быть в нём админом). Пусто — не требуем. */
   requiredChannel: string;
+  /** Продавец для правил и подвала: ФИО / ИП, ИНН, город. */
+  seller: { name: string; inn: string; city: string };
   effects: boolean;        // снег/лепестки/листья поверх экрана
   maintenance: boolean;    // режим обслуживания
   maintenanceText: string;
   supportGreeting: string; // первое сообщение помощника, пусто = стандартное
 };
 export const defaultApp: AppSettings = { season: 'default', effects: true, maintenance: false, maintenanceText: '', supportGreeting: '',
-  contacts: { email: 'mcodetajik@gmail.com', telegram: 'vvewrix', channel: 'https://t.me/DukonchaTJ', instagram: '', tiktok: '' }, requiredChannel: 'DukonchaTJ' };
+  contacts: { email: 'mcodetajik@gmail.com', telegram: 'vvewrix', channel: 'https://t.me/DukonchaTJ', instagram: '', tiktok: '' }, requiredChannel: 'DukonchaTJ', seller: { name: '', inn: '', city: '' } };
 
 export async function getApp(db: Db): Promise<AppSettings> {
   const { rows } = await db.query("SELECT value FROM settings WHERE key='app'");
   const value = rows[0]?.value ?? {};
-  return { ...defaultApp, ...value, contacts: { ...defaultApp.contacts, ...(value.contacts ?? {}) } };
+  return { ...defaultApp, ...value, contacts: { ...defaultApp.contacts, ...(value.contacts ?? {}) }, seller: { ...defaultApp.seller, ...(value.seller ?? {}) } };
 }
 
 export async function saveApp(db: Db, input: unknown): Promise<AppSettings> {
@@ -39,7 +41,10 @@ export async function saveApp(db: Db, input: unknown): Promise<AppSettings> {
     channel: str(c.channel, url), instagram: str(c.instagram, url), tiktok: str(c.tiktok, url),
   };
   const requiredChannel = str(v.requiredChannel ?? '', /^@?[A-Za-z][A-Za-z0-9_]{4,31}$/).replace(/^@/, '');
-  const value: AppSettings = { season: v.season, effects: v.effects, maintenance: v.maintenance, maintenanceText: v.maintenanceText.trim(), supportGreeting: v.supportGreeting.trim(), contacts, requiredChannel };
+  const sl = (v.seller ?? {}) as Record<string, unknown>;
+  const txt = (x: unknown, max: number) => { const t = typeof x === 'string' ? x.trim().replace(/\s+/g, ' ') : ''; if (t.length > max || /[<>]/.test(t)) throw new AppError(400, 'seller'); return t; };
+  const seller = { name: txt(sl.name, 120), inn: str(sl.inn, /^\d{9,14}$/), city: txt(sl.city, 60) };
+  const value: AppSettings = { season: v.season, effects: v.effects, maintenance: v.maintenance, maintenanceText: v.maintenanceText.trim(), supportGreeting: v.supportGreeting.trim(), contacts, requiredChannel, seller };
   await db.query(`INSERT INTO settings (key, value) VALUES ('app', $1) ON CONFLICT (key) DO UPDATE SET value=$1, version=settings.version+1, updated_at=now()`, [value]);
   return value;
 }

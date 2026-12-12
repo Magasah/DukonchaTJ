@@ -1,0 +1,89 @@
+/**
+ * Фоновые задачи (раз в минуту):
+ *  - брошенные черновики пополнения закрываются через 12 часов — покупатель может открыть новую заявку;
+ *  - напоминания админу: чек ждёт 15 мин и 1 час, заказ не выполнен 30 мин и 3 часа;
+ *  - отчёт за день в 23:00 по Душанбе.
+ * Каждая задача обёрнута отдельно: сбой одной не останавливает остальные.
+ */
+import type { Db } from './db.ts';
+import { tjs } from './money.ts';
+
+export type AdminAlerts = {
+  remindTopup(topupId: string, minutes: number): Promise<void>;
+  remindOrder(orderId: number, minutes: number): Promise<void>;
+  dailyReport(text: string): Promise<void>;
+};
+
+const DUSHANBE_OFFSET_MIN = 5 * 60;   // UTC+5, без перехода на летнее время
+export const dushanbeDate = (now = Date.now()) => new Date(now + DUSHANBE_OFFSET_MIN * 60_000).toISOString().slice(0, 10);
+export const dushanbeHour = (now = Date.now()) => new Date(now + DUSHANBE_OFFSET_MIN * 60_000).getUTCHours();
+
+export async function expireDrafts(db: Db) {
+  const { rowCount } = await db.query("UPDATE topups SET status='expired' WHERE status='draft' AND created_at < now() - interval '12 hours'");
+  return rowCount ?? 0;
+}
+
+/** Зависшие чеки и заказы → напоминание (не больше двух на каждый). Возвращает, сколько напомнили. */
+export async function remind(db: Db, alerts: AdminAlerts) {
+  let n = 0;
+  const topups = await db.query(
+    `UPDATE topups SET reminders = reminders + 1
+     WHERE status='pending' AND ((reminders=0 AND submitted_at < now() - interval '15 minutes') OR (reminders=1 AND submitted_at < now() - interval '60 minutes'))
+     RETURNING id, reminders`);
+  for (const t of topups.rows) { await alerts.remindTopup(t.id, t.reminders === 1 ? 15 : 60).catch(() => {}); n++; }
+  const orders = await db.query(
+    `UPDATE orders SET reminders = reminders + 1
+     WHERE status IN ('paid','processing') AND ((reminders=0 AND created_at < now() - interval '30 minutes') OR (reminders=1 AND created_at < now() - interval '3 hours'))
+     RETURNING id, reminders`);
+  for (const o of orders.rows) { await alerts.remindOrder(o.id, o.reminders === 1 ? 30 : 180).catch(() => {}); n++; }
+  return n;
+}
+
+/** Текст отчёта за сутки по Душанбе. */
+export async function dailyReportText(db: Db, date = dushanbeDate()) {
+  const from = `${date}T00:00:00+05:00`;
+  const { rows: [r] } = await db.query(
+    `SELECT
+       (SELECT COALESCE(SUM(price),0)::int  FROM orders WHERE status <> 'cancelled' AND created_at >= $1) AS revenue,
+       (SELECT COALESCE(SUM(profit),0)::int FROM orders WHERE status <> 'cancelled' AND created_at >= $1) AS profit,
+       (SELECT COUNT(*)::int FROM orders WHERE created_at >= $1) AS orders,
+       (SELECT COUNT(*)::int FROM orders WHERE status = 'cancelled' AND created_at >= $1) AS cancelled,
+       (SELECT COALESCE(SUM(amount),0)::int FROM topups WHERE status='approved' AND reviewed_at >= $1) AS topups,
+       (SELECT COUNT(*)::int FROM users WHERE created_at >= $1) AS users,
+       (SELECT COUNT(*)::int FROM users) AS users_total,
+       (SELECT COUNT(*)::int FROM topups WHERE status='pending') AS pending,
+       (SELECT COUNT(*)::int FROM orders WHERE status IN ('paid','processing')) AS open,
+       (SELECT COALESCE(round(AVG(rating)::numeric, 1), 0)::text FROM reviews WHERE created_at >= $1) AS rating,
+       (SELECT COUNT(*)::int FROM reviews WHERE created_at >= $1) AS reviews`, [from]);
+  return [
+    `📊 <b>Итоги дня · ${date.split('-').reverse().join('.')}</b>`, '',
+    `💰 Выручка: <b>${tjs(r.revenue)}</b> · прибыль <b>${tjs(r.profit)}</b>`,
+    `🛍 Заказов: <b>${r.orders}</b>${r.cancelled ? ` (отменено ${r.cancelled})` : ''}`,
+    `💳 Пополнено: <b>${tjs(r.topups)}</b>`,
+    `👤 Новых покупателей: <b>${r.users}</b> · всего ${r.users_total}`,
+    r.reviews ? `⭐️ Отзывов: ${r.reviews}, средняя ${r.rating}` : '',
+    r.pending || r.open ? `\n⏳ Ждут вас: чеков <b>${r.pending}</b>, заказов <b>${r.open}</b>` : '\n✅ Очередь пуста',
+  ].filter(Boolean).join('\n');
+}
+
+export function startJobs(db: Db, alerts: AdminAlerts | null, log: (m: string) => void = console.log) {
+  const run = async (name: string, work: () => Promise<unknown>) => { try { await work(); } catch (e) { log(`job ${name}: ${(e as Error).message}`); } };
+  const tick = async () => {
+    await run('drafts', () => expireDrafts(db));
+    if (!alerts) return;
+    await run('remind', () => remind(db, alerts));
+    await run('daily', async () => {
+      if (dushanbeHour() < 23) return;
+      const today = dushanbeDate();
+      // Отправляем один раз в день, даже если серверов или перезапусков несколько.
+      const { rowCount } = await db.query(
+        `INSERT INTO settings (key, value) VALUES ('daily_report', $1::jsonb)
+         ON CONFLICT (key) DO UPDATE SET value=$1::jsonb, updated_at=now() WHERE settings.value <> $1::jsonb`, [JSON.stringify(today)]);
+      if (rowCount) await alerts.dailyReport(await dailyReportText(db, today));
+    });
+  };
+  const timer = setInterval(() => void tick(), 60_000);
+  timer.unref();
+  setTimeout(() => void tick(), 10_000).unref();
+  return () => clearInterval(timer);
+}

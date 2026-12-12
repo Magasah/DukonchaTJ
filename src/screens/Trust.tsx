@@ -4,7 +4,7 @@ import { api } from '../lib/api';
 import { date } from '../lib/format';
 import { invalidate, useQuery, useStored } from '../lib/hooks';
 import { haptic, openLink } from '../lib/telegram';
-import { LEGAL_UPDATED, docTitle, legalDocs } from '../legal';
+import { LEGAL_UPDATED, docTitle, fillLegal, legalDocs } from '../legal';
 import { Button, Card, Empty, ErrorState, Group, Icon, Row, Screen, Sheet, Skeleton, Tile, errorText, useApp } from '../ui';
 
 export type Contacts = { email: string; telegram: string; channel: string; instagram: string; tiktok: string };
@@ -25,11 +25,12 @@ export function LegalText({ text }: { text: string }) {
 }
 
 export function LegalScreen({ id }: { id: string }) {
-  const { t, lang } = useApp();
+  const { t, lang, me } = useApp();
+  const vars = { seller: me.app?.seller, contacts: me.app?.contacts };
   const doc = legalDocs.find((d) => d.id === id) ?? legalDocs[0];
   return <Screen title={docTitle(doc, lang)} back="" tabs={false}>
-    <Card><LegalText text={lang === 'tj' ? doc.body_tj : lang === 'en' ? doc.body_en : doc.body} /></Card>
-    {lang !== 'ru' && <Card><LegalText text={doc.body} /></Card>}
+    <Card><LegalText text={fillLegal(lang === 'tj' ? doc.body_tj : lang === 'en' ? doc.body_en : doc.body, vars)} /></Card>
+    {lang !== 'ru' && <Card><LegalText text={fillLegal(doc.body, vars)} /></Card>}
     <span className="t-foot" style={{ textAlign: 'center' }}>{t.legalUpdated} {LEGAL_UPDATED}</span>
     <Group>{legalDocs.filter((d) => d.id !== doc.id).map((d) => <Row key={d.id} href={'#/legal/' + d.id} title={docTitle(d, lang)} />)}</Group>
   </Screen>;
@@ -135,7 +136,7 @@ export function ReviewSheet({ order, onClose }: { order: { id: number; title: st
 }
 
 /* ---------- подвал ---------- */
-export function Footer({ contacts }: { contacts?: Contacts }) {
+export function Footer({ contacts, seller }: { contacts?: Contacts; seller?: { name: string; inn: string; city: string } }) {
   const { t, lang } = useApp();
   const c = contacts ?? { email: 'mcodetajik@gmail.com', telegram: 'vvewrix', channel: 'https://t.me/DukonchaTJ', instagram: '', tiktok: '' };
   const socials = [[t.channel, c.channel], ['Instagram', c.instagram], ['TikTok', c.tiktok]].filter(([, url]) => url);
@@ -147,6 +148,7 @@ export function Footer({ contacts }: { contacts?: Contacts }) {
       {socials.map(([name, url]) => <button key={name} type="button" onClick={() => openLink(url)}><Icon name="external" size={16} />{name}</button>)}
     </div>
     <div className="footer-pay">{['/cards/alif.svg', '/cards/dc_city.svg', '/cards/mastercard.svg'].map((src) => <img key={src} src={src} alt="" />)}<span className="age">18+</span></div>
+    {seller?.name && <p className="t-foot">{[seller.name, seller.inn && `ИНН ${seller.inn}`, seller.city].filter(Boolean).join(' · ')}</p>}
     <p className="t-foot">{t.footerNote}</p>
     <p className="t-foot">© 2026 Дӯконча · Dukoncha</p>
   </footer>;

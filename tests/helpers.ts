@@ -30,6 +30,9 @@ export async function setup(env: Record<string, string> = {}, members: Set<strin
     async supportReply(userId) { events.push('reply:' + userId); },
     async balanceAdjusted(userId, amount) { events.push(`adjust:${userId}:${amount}`); },
     async reviewCreated(id) { events.push('review:' + id); },
+    async broadcastQueued(id) { events.push('broadcast:' + id); },
+    async broadcastTest(adminId) { events.push('broadcast-test:' + adminId); },
+    async serverError(text) { events.push('error:' + text); },
   };
   const config = loadConfig({ DATABASE_URL: url, BOT_TOKEN, ADMIN_IDS: ADMIN, SESSION_SECRET: 'x'.repeat(40), NODE_ENV: 'test', ...env });
   const lookups = { count: 0, fail: false };

@@ -50,7 +50,7 @@ export function Profile({ theme, setTheme, setLang, decor, setDecor }: { theme: 
     <Group>{legalDocs.map((d) => <Row key={d.id} href={'#/legal/' + d.id} icon={<Tile icon={d.id === 'safety' ? 'shield' : 'receipt'} tone="gray" />} title={docTitle(d, lang)} />)}
       <Row href="#/reviews" icon={<Tile icon="star" tone="star" />} title={t.reviewsTitle} />
     </Group>
-    <Footer contacts={me.app.contacts} />
+    <Footer contacts={me.app.contacts} seller={me.app.seller} />
     <span className="t-foot" style={{ textAlign: 'center' }}>ID {u.id}</span>
   </Screen>;
 }

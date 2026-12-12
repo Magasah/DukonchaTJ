@@ -248,6 +248,7 @@ function BannerSheet({ banner, onClose, saved }: { banner: BannerRow; onClose():
 }
 
 /* ---------- оформление и режимы ---------- */
+const sellerOf = (s: AppConfig) => s.seller ?? { name: '', inn: '', city: '' };
 const contactsOf = (s: AppConfig) => s.contacts ?? { email: '', telegram: '', channel: '', instagram: '', tiktok: '' };
 const seasonsList: { value: Season; label: string; hint: string }[] = [
   { value: 'default', label: 'Обычный', hint: 'Чистый стиль без украшений' },
@@ -278,6 +279,16 @@ export function AppSettingsForm() {
       <Row icon={<Tile icon="settings" tone={s.maintenance ? 'red' : 'gray'} />} title="Обслуживание" sub={s.maintenance ? 'Включено' : 'Выключено'}
         trailing={<Switch label="Обслуживание" checked={s.maintenance} onChange={(v) => void save({ ...s, maintenance: v })} />} />
     </Group>
+    <Card>
+      <span className="t-headline">Продавец (для правил и подвала)</span>
+      <Field label="ФИО или название ИП / ООО" value={s.seller?.name ?? ''} onChange={(v) => setS({ ...s, seller: { ...sellerOf(s), name: v } })} placeholder="ИП Иванов Иван Иванович" />
+      <div className="btn-row">
+        <Field label="ИНН" value={s.seller?.inn ?? ''} onChange={(v) => setS({ ...s, seller: { ...sellerOf(s), inn: v.replace(/\D/g, '') } })} inputMode="numeric" />
+        <Field label="Город" value={s.seller?.city ?? ''} onChange={(v) => setS({ ...s, seller: { ...sellerOf(s), city: v } })} placeholder="Душанбе" />
+      </div>
+      <span className="t-foot">Подставляется в «Правила и оферта» (раздел «Продавец») и в подвал. Пока пусто — там написано, что данные будут опубликованы.</span>
+      <Button variant="secondary" onClick={() => save()}>{t.save}</Button>
+    </Card>
     <Card>
       <span className="t-headline">Обязательная подписка</span>
       <Field label="Канал (username без @)" value={s.requiredChannel ?? ''} onChange={(v) => setS({ ...s, requiredChannel: v.trim().replace(/^@|^https:\/\/t\.me\//g, '') })} prefix={<Icon name="at" />}
