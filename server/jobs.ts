@@ -6,6 +6,7 @@
  *  - данные входа (пароли, коды) у заказов старше 48 часов стираются.
  * Каждая задача обёрнута отдельно: сбой одной не останавливает остальные.
  */
+import { expireCoins } from './coins.ts';
 import type { Db } from './db.ts';
 import { tjs } from './money.ts';
 import { wipeOldLogins } from './store.ts';
@@ -46,7 +47,7 @@ export async function dailyReportText(db: Db, date = dushanbeDate()) {
   const from = `${date}T00:00:00+05:00`;
   const { rows: [r] } = await db.query(
     `SELECT
-       (SELECT COALESCE(SUM(price),0)::int  FROM orders WHERE status <> 'cancelled' AND created_at >= $1) AS revenue,
+       (SELECT COALESCE(SUM(price - coins),0)::int  FROM orders WHERE status <> 'cancelled' AND created_at >= $1) AS revenue,
        (SELECT COALESCE(SUM(profit),0)::int FROM orders WHERE status <> 'cancelled' AND created_at >= $1) AS profit,
        (SELECT COUNT(*)::int FROM orders WHERE created_at >= $1) AS orders,
        (SELECT COUNT(*)::int FROM orders WHERE status = 'cancelled' AND created_at >= $1) AS cancelled,
@@ -73,6 +74,7 @@ export function startJobs(db: Db, alerts: AdminAlerts | null, log: (m: string) =
   const tick = async () => {
     await run('drafts', () => expireDrafts(db));
     await run('wipe-logins', () => wipeOldLogins(db));   // данные входа живут не дольше 48 часов
+    if (new Date().getMinutes() === 7) await run('coins-expire', () => expireCoins(db));   // раз в час: сгорание танга после долгой неактивности
     if (!alerts) return;
     await run('remind', () => remind(db, alerts));
     await run('daily', async () => {

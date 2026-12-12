@@ -110,3 +110,68 @@ test('журнал нельзя изменить даже напрямую в б
   await assert.rejects(h.db.query('UPDATE ledger SET amount = amount + 1'));
   await assert.rejects(h.db.query('DELETE FROM ledger'));
 });
+
+/* ---------- танга: скидка, возврат, кешбэк ---------- */
+test('танга: скидка не ниже минимальной прибыли, деньгами списывается остаток, отмена возвращает и деньги, и танга', async () => {
+  const user = await h.login('1301');
+  const admin = await h.login(ADMIN);
+  const id = await topUp(user, 50000);
+  await admin(`/admin/topups/${id}/review`, 'POST', { decision: 'approved' });
+  await admin('/admin/users/1301/coins', 'POST', { amount: 100000, note: 'тест', requestKey: h.key() });
+  const price = (await user('/catalog')).body.stars.packages.find((p: { units: number }) => p.units === 100).price;
+  const { max } = (await user('/coins/max', 'POST', { kind: 'stars', units: 100 })).body;
+  assert.ok(max > 0 && max <= Math.floor(price * 0.3), 'не больше 30% цены');
+
+  const tooMuch = await user('/orders', 'POST', { kind: 'stars', units: 100, recipient: '@coins_test', requestKey: h.key(), expectedPrice: price, coins: max + 1 });
+  assert.equal(tooMuch.status, 409);
+  assert.equal(tooMuch.body.error, 'coins');
+  assert.equal((await user('/me')).body.balance, 50000, 'при ошибке ничего не списано');
+
+  const key = h.key();
+  const orders = await Promise.all(Array.from({ length: 5 }, () => user('/orders', 'POST', { kind: 'stars', units: 100, recipient: '@coins_test', requestKey: key, expectedPrice: price, coins: max })));
+  assert.equal(new Set(orders.map((o) => o.body.order.id)).size, 1, 'один заказ на один ключ');
+  const order = orders[0].body.order;
+  assert.equal(order.coins, max);
+  const me = (await user('/me')).body;
+  assert.equal(me.balance, 50000 - (price - max), 'деньгами — цена минус танга');
+  assert.equal(me.coins, 100000 - max);
+  const row = (await h.db.query('SELECT profit FROM orders WHERE id=$1', [order.id])).rows[0];
+  assert.ok(row.profit >= 100, 'прибыль не ниже minProfit');
+
+  await Promise.all(Array.from({ length: 4 }, () => admin(`/admin/orders/${order.id}/status`, 'POST', { status: 'cancelled', reason: 'test' })));
+  const after = (await user('/me')).body;
+  assert.equal(after.balance, 50000, 'деньги вернулись ровно один раз');
+  assert.equal(after.coins, 100000, 'танга вернулись ровно один раз');
+});
+
+test('танга: кешбэк 2% с оплаченной деньгами части — один раз; друг получает награду за первый заказ', async () => {
+  const { setReferrer } = await import('../server/coins.ts');
+  const inviter = await h.login('1311');
+  const friend = await h.login('1312');
+  const admin = await h.login(ADMIN);
+  assert.equal(await setReferrer(h.db, '1312', 'ref_1312'), false, 'себя пригласить нельзя');
+  assert.equal(await setReferrer(h.db, '1312', 'ref_1311'), true);
+  assert.equal(await setReferrer(h.db, '1312', 'ref_1001'), false, 'пригласившего не перепишешь');
+  const id = await topUp(friend, 50000);
+  await admin(`/admin/topups/${id}/review`, 'POST', { decision: 'approved' });
+  const price = (await friend('/catalog')).body.stars.packages.find((p: { units: number }) => p.units === 100).price;
+  const order = (await friend('/orders', 'POST', { kind: 'stars', units: 100, recipient: '@ref_test', requestKey: h.key(), expectedPrice: price })).body.order;
+  await Promise.all(Array.from({ length: 4 }, () => admin(`/admin/orders/${order.id}/status`, 'POST', { status: 'done' })));
+  assert.equal((await friend('/me')).body.coins, Math.floor(price * 200 / 10000) + 100, 'кешбэк + бонус приглашённому');
+  assert.equal((await inviter('/me')).body.coins, 300, 'пригласившему — 300 за первый заказ друга');
+  // второй заказ друга: снова кешбэк, но не награда за приглашение
+  const second = (await friend('/orders', 'POST', { kind: 'stars', units: 100, recipient: '@ref_test', requestKey: h.key(), expectedPrice: price })).body.order;
+  await admin(`/admin/orders/${second.id}/status`, 'POST', { status: 'done' });
+  assert.equal((await inviter('/me')).body.coins, 300);
+});
+
+test('танга: ежедневный вход — один раз в день даже при гонке; баланс танга не уходит в минус', async () => {
+  const user = await h.login('1321');
+  const results = await Promise.all(Array.from({ length: 6 }, () => user('/coins/checkin', 'POST', {})));
+  assert.equal(results.filter((r) => r.body.already === false).length, 1);
+  const overview = (await user('/coins')).body;
+  assert.equal(overview.balance, overview.checkin.rewards[0]);
+  assert.equal(overview.checkin.done, true);
+  await assert.rejects(h.db.query("INSERT INTO coin_ledger (user_id, amount, kind, ref) VALUES (1321, -1000, 'spend', 'x')"), /insufficient coins/);
+  await assert.rejects(h.db.query("UPDATE coin_ledger SET amount=99999 WHERE user_id=1321"), /append-only/);
+});

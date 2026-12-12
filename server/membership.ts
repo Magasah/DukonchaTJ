@@ -5,7 +5,11 @@
 import type { Db } from './db.ts';
 
 export type ChatMemberLookup = (channel: string, userId: string) => Promise<{ status: string; is_member?: boolean }>;
-export type Membership = { check(userId: string, channel: string, force?: boolean): Promise<boolean> };
+export type Membership = {
+  check(userId: string, channel: string, force?: boolean): Promise<boolean>;
+  /** Подписан ли на любой канал (задания за танга). null — проверить не удалось (бот не админ канала). Без кэша. */
+  isMember(channel: string, userId: string): Promise<boolean | null>;
+};
 
 const MEMBER = new Set(['creator', 'administrator', 'member']);
 const TRUST_YES_MS = 30 * 60_000;   // подписан — перепроверяем раз в 30 минут
@@ -14,6 +18,16 @@ const TRUST_NO_MS = 15_000;         // не подписан — смотрим 
 export function createMembership(db: Db, lookup: ChatMemberLookup | null, onError: (message: string) => void = console.warn): Membership {
   let lastError = 0;
   return {
+    async isMember(channel, userId) {
+      if (!lookup) return null;
+      try {
+        const m = await lookup('@' + channel, userId);
+        return MEMBER.has(m.status) || (m.status === 'restricted' && m.is_member === true);
+      } catch (error) {
+        onError(`подписку на @${channel} проверить не удалось: ${(error as Error).message}. Сделайте бота админом канала.`);
+        return null;
+      }
+    },
     async check(userId, channel, force = false) {
       if (!channel || !lookup) return true;
       if (!force) {

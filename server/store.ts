@@ -4,6 +4,7 @@ import { tx } from './db.ts';
 import { defaultPricing, quote, type Kind, type Pricing } from './pricing.ts';
 import { cleanInput, cleanSecret, lockProductForOrder, loginTypes } from './catalog.ts';
 import { open as openBox, seal } from './secretbox.ts';
+import { coinDiscount, onOrderCancelled, onOrderDone, spendOnOrder } from './coins.ts';
 
 export class AppError extends Error {
   readonly status: number;
@@ -25,7 +26,7 @@ export async function upsertUser(db: Db, u: { id: string; username: string; firs
 }
 
 /** Блокировка строки пользователя: все денежные операции одного человека идут строго по очереди. */
-async function lockUser(client: Tx, userId: string, byAdmin = false) {
+export async function lockUser(client: Tx, userId: string, byAdmin = false) {
   const row = await client.query('SELECT blocked FROM users WHERE id=$1 FOR UPDATE', [userId]);
   if (!row.rowCount) throw new AppError(404, 'user');
   if (row.rows[0].blocked && !byAdmin) throw new AppError(403, 'blocked');
@@ -176,7 +177,7 @@ export async function reviewTopup(db: Db, topupId: string, adminId: string, deci
 
 /* ---------- заказы ---------- */
 
-const orderFields = `id, kind, units, recipient, title, price, status, cancel_reason, created_at, updated_at, product_id, category_id, delivery,
+const orderFields = `id, kind, units, recipient, title, price, coins, status, cancel_reason, created_at, updated_at, product_id, category_id, delivery,
   (SELECT icon FROM categories c WHERE c.id = orders.category_id) AS icon,
   (SELECT redeem_url FROM categories c WHERE c.id = orders.category_id) AS redeem_url,
   (SELECT rating FROM reviews r WHERE r.order_id = orders.id) AS my_rating,
@@ -197,7 +198,7 @@ export function cleanRecipient(kind: Kind, raw: unknown): string | null {
 }
 
 /** Создание заказа = списание с баланса в одной транзакции. Цена считается на сервере. */
-export async function createOrder(db: Db, userId: string, input: { kind: unknown; units: unknown; recipient: unknown; requestKey: string; expectedPrice?: unknown; productId?: unknown; secret?: unknown }) {
+export async function createOrder(db: Db, userId: string, input: { kind: unknown; units: unknown; recipient: unknown; requestKey: string; expectedPrice?: unknown; productId?: unknown; secret?: unknown; coins?: unknown }) {
   if (input.kind === 'product') return createProductOrder(db, userId, input);
   const kind = input.kind as Kind;
   if (!['stars', 'premium', 'steam'].includes(kind)) throw new AppError(400, 'kind');
@@ -213,19 +214,23 @@ export async function createOrder(db: Db, userId: string, input: { kind: unknown
     if (!q) throw new AppError(400, 'units');
     // Цена изменилась, пока человек смотрел на экран — показываем новую, ничего не списываем.
     if (input.expectedPrice !== undefined && input.expectedPrice !== q.price) throw new AppError(409, 'price', { price: q.price });
+    // Скидка танга: не больше доли цены и не ниже минимальной прибыли. Деньгами списывается остаток.
+    const coins = await coinDiscount(client, userId, input.coins, q.price, q.profit);
+    const pay = q.price - coins;
     const have = await balance(client, userId);
-    if (have < q.price) throw new AppError(402, 'balance', { price: q.price, balance: have, missing: q.price - have });
+    if (have < pay) throw new AppError(402, 'balance', { price: pay, balance: have, missing: pay - have });
     const { rows } = await client.query(
-      `INSERT INTO orders (user_id, kind, units, recipient, title, price, cost, bank_fee, profit, pricing_version, status, request_key)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'paid',$11) RETURNING ${orderFields}`,
-      [userId, kind, units, recipient, titles[kind](units), q.price, q.cost, q.bankFee, q.profit, q.version, input.requestKey]);
-    await client.query("INSERT INTO ledger (user_id, amount, kind, order_id) VALUES ($1,$2,'order',$3)", [userId, -q.price, rows[0].id]);
+      `INSERT INTO orders (user_id, kind, units, recipient, title, price, cost, bank_fee, profit, pricing_version, status, request_key, coins)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'paid',$11,$12) RETURNING ${orderFields}`,
+      [userId, kind, units, recipient, titles[kind](units), q.price, q.cost, q.bankFee, q.profit - coins, q.version, input.requestKey, coins]);
+    await client.query("INSERT INTO ledger (user_id, amount, kind, order_id) VALUES ($1,$2,'order',$3)", [userId, -pay, rows[0].id]);
+    await spendOnOrder(client, userId, rows[0].id, coins);
     return { order: rows[0], replay: false };
   });
 }
 
 /** Заказ товара каталога: остаток уменьшается в той же транзакции, что и списание денег. */
-async function createProductOrder(db: Db, userId: string, input: { recipient: unknown; requestKey: string; expectedPrice?: unknown; productId?: unknown; secret?: unknown }) {
+async function createProductOrder(db: Db, userId: string, input: { recipient: unknown; requestKey: string; expectedPrice?: unknown; productId?: unknown; secret?: unknown; coins?: unknown }) {
   const productId = Number.isSafeInteger(input.productId) ? input.productId as number : 0;
   return tx(db, async (client) => {
     await lockUser(client, userId);
@@ -239,17 +244,20 @@ async function createProductOrder(db: Db, userId: string, input: { recipient: un
     if (secret === null) throw new AppError(400, 'secret');
     const secretBox = loginTypes.includes(category.input_type) && secret ? seal(secret, 'order-secret') : null;
     if (input.expectedPrice !== undefined && input.expectedPrice !== price.price) throw new AppError(409, 'price', { price: price.price });
+    const coins = await coinDiscount(client, userId, input.coins, price.price, price.profit);
+    const pay = price.price - coins;
     const have = await balance(client, userId);
-    if (have < price.price) throw new AppError(402, 'balance', { price: price.price, balance: have, missing: price.price - have });
+    if (have < pay) throw new AppError(402, 'balance', { price: pay, balance: have, missing: pay - have });
     const restock = product.stock !== null;
     await client.query('UPDATE products SET stock = CASE WHEN stock IS NULL THEN NULL ELSE stock - 1 END, sold = sold + 1 WHERE id=$1', [product.id]);
     const pricing = await getPricing(client);
     const { rows } = await client.query(
-      `INSERT INTO orders (user_id, kind, units, recipient, title, price, cost, bank_fee, profit, pricing_version, status, request_key, product_id, category_id, restock, secret_box)
-       VALUES ($1,'product',$2,$3,$4,$5,$6,$7,$8,$9,'paid',$10,$11,$12,$13,$14) RETURNING id`,
-      [userId, product.units ?? 1, recipient, `${category.title} · ${product.title}`, price.price, price.cost, price.bankFee, price.profit, pricing.version,
-        input.requestKey, product.id, category.id, restock, secretBox]);
-    await client.query("INSERT INTO ledger (user_id, amount, kind, order_id) VALUES ($1,$2,'order',$3)", [userId, -price.price, rows[0].id]);
+      `INSERT INTO orders (user_id, kind, units, recipient, title, price, cost, bank_fee, profit, pricing_version, status, request_key, product_id, category_id, restock, secret_box, coins)
+       VALUES ($1,'product',$2,$3,$4,$5,$6,$7,$8,$9,'paid',$10,$11,$12,$13,$14,$15) RETURNING id`,
+      [userId, product.units ?? 1, recipient, `${category.title} · ${product.title}`, price.price, price.cost, price.bankFee, price.profit - coins, pricing.version,
+        input.requestKey, product.id, category.id, restock, secretBox, coins]);
+    await client.query("INSERT INTO ledger (user_id, amount, kind, order_id) VALUES ($1,$2,'order',$3)", [userId, -pay, rows[0].id]);
+    await spendOnOrder(client, userId, rows[0].id, coins);
     const order = (await client.query(`SELECT ${orderFields} FROM orders WHERE id=$1`, [rows[0].id])).rows[0];
     return { order, replay: false };
   });
@@ -276,11 +284,15 @@ export async function setOrderStatus(db: Db, orderId: number, adminId: string, s
     if (status === 'done' || status === 'cancelled') await wipeLogin(client, orderId);
     // Штучный товар возвращается на склад, если заказ отменили.
     if (status === 'cancelled' && order.restock) await client.query('UPDATE products SET stock = stock + 1, sold = GREATEST(sold - 1, 0) WHERE id=$1 AND stock IS NOT NULL', [order.product_id]);
+    let rewards: Awaited<ReturnType<typeof onOrderDone>> | undefined;
     if (status === 'cancelled') {
+      // Возвращаем ровно то, что списали деньгами, и отдельно — списанные танга.
       await client.query("INSERT INTO ledger (user_id, amount, kind, order_id, created_by) VALUES ($1,$2,'refund',$3,$4)",
-        [order.user_id, order.price, orderId, adminId]);
+        [order.user_id, order.price - order.coins, orderId, adminId]);
+      await onOrderCancelled(client, { id: orderId, user_id: String(order.user_id), price: order.price, coins: order.coins });
     }
-    return { changed: true, status: status as string };
+    if (status === 'done') rewards = await onOrderDone(client, { id: orderId, user_id: String(order.user_id), price: order.price, coins: order.coins });
+    return { changed: true, status: status as string, rewards };
   });
 }
 

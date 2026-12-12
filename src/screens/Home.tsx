@@ -3,6 +3,7 @@ import { Badge, Button, Group, Icon, Row, Screen, Tile, useApp } from '../ui';
 import { Banners } from '../ui/Banners';
 import { Garland } from '../ui/Decor';
 import { CategoryStrip, QuickBuy } from './Catalog';
+import { CoinsRow } from './Coins';
 import { Footer, TrustBlock } from './Trust';
 
 export function Home({ decor }: { decor: boolean }) {
@@ -20,9 +21,10 @@ export function Home({ decor }: { decor: boolean }) {
       <Button small href="#/wallet/topup" icon={<Icon name="plus" />}>{t.topUp}</Button>
     </div>
 
-    {open && <Group>
-      <Row href="#/wallet/topup" icon={<Tile icon={open.status === 'pending' ? 'clock' : 'receipt'} tone={open.status === 'pending' ? 'orange' : 'blue'} />}
-        title={open.status === 'pending' ? t.pendingTitle : t.st_draft} sub={tjs(open.amount)} />
+    {(open || me.coinsEnabled) && <Group>
+      {open && <Row href="#/wallet/topup" icon={<Tile icon={open.status === 'pending' ? 'clock' : 'receipt'} tone={open.status === 'pending' ? 'orange' : 'blue'} />}
+        title={open.status === 'pending' ? t.pendingTitle : t.st_draft} sub={tjs(open.amount)} />}
+      <CoinsRow />
     </Group>}
 
     <Banners items={banners} />

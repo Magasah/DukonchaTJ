@@ -8,6 +8,10 @@ import { base32, checkTotp, cleanImage, decrypt, encrypt, limiter, readAdminProo
 import { randomBytes } from 'node:crypto';
 import type { Membership } from './membership.ts';
 import { initSecretBox } from './secretbox.ts';
+import {
+  adjustCoins, adminGiveaways, adminTasks, cancelGiveaway, checkin, claimTask, coinBalance, coinStats, coinsOverview, createGiveaway, drawGiveaway,
+  getCoinSettings, getGiveaway, joinGiveaway, listGiveaways, maxSpend, reviewReward, saveCoinSettings, saveTask, setReferrer,
+} from './coins.ts';
 import { loadShedder, lruCache, semaphore } from './guard.ts';
 import { audienceSize, createBroadcast, listBroadcasts, stopBroadcast, validate as validateBroadcast } from './broadcast.ts';
 import { safe, type Notifier } from './notify.ts';
@@ -25,7 +29,7 @@ import {
 /** Версия правил. Подняли — все покупатели примут их заново перед следующей покупкой. */
 export const TERMS_VERSION = 1;
 import { getRateSettings, refreshRate, saveRateSettings } from './rates.ts';
-import { adminCatalog, archiveProduct, previewPrice, saveCategory, saveProduct, shop, shopProduct } from './catalog.ts';
+import { adminCatalog, archiveProduct, previewPrice, saveCategory, productQuote, saveProduct, shop, shopProduct } from './catalog.ts';
 
 declare module 'express-serve-static-core' { interface Request { userId: string; isAdmin: boolean } }
 
@@ -195,6 +199,9 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
     }
     if (!user) throw new AppError(401, 'auth');
     await upsertUser(db, user);
+    // Приглашение по ссылке t.me/бот?startapp=ref_123 — start_param подписан Telegram вместе с initData.
+    const startParam = typeof req.body?.initData === 'string' ? new URLSearchParams(req.body.initData).get('start_param') : null;
+    if (startParam?.startsWith('ref_')) await setReferrer(db, user.id, startParam);
     res.json({ token: signSession(user.id, config.sessionSecret, await sessionVersion(user.id)) });
   }));
 
@@ -228,12 +235,13 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
   app.get('/api/me', route(async (req, res) => {
     const user = (await db.query('SELECT id, username, first_name, last_name, photo_url, lang, lang_chosen, blocked, block_reason, terms_version FROM users WHERE id=$1', [req.userId])).rows[0];
     if (!user) throw new AppError(401, 'auth');
-    const [bal, open, pricing, s, unread, review] = await Promise.all([
+    const [bal, open, pricing, s, unread, review, coins, coinRules] = await Promise.all([
       balance(db, req.userId), openTopup(db, req.userId), getPricing(db), appSettings(),
-      db.query("SELECT COALESCE(SUM(unread_user),0)::int AS n FROM support_tickets WHERE user_id=$1", [req.userId]), pendingReview(db, req.userId)]);
+      db.query("SELECT COALESCE(SUM(unread_user),0)::int AS n FROM support_tickets WHERE user_id=$1", [req.userId]), pendingReview(db, req.userId),
+      coinBalance(db, req.userId), getCoinSettings(db)]);
     const channel = membership && !req.isAdmin ? s.requiredChannel : '';
     const subscription = { channel, ok: channel ? await membership!.check(req.userId, channel) : true };
-    res.json({ user, balance: bal, isAdmin: req.isAdmin, openTopup: open, support: pricing.support, supportUnread: unread.rows[0].n, botUsername: botUsername(),
+    res.json({ user, balance: bal, coins, coinsEnabled: coinRules.enabled, isAdmin: req.isAdmin, openTopup: open, support: pricing.support, supportUnread: unread.rows[0].n, botUsername: botUsername(),
       pendingReview: review, subscription, termsVersion: TERMS_VERSION, needsTerms: !req.isAdmin && user.terms_version < TERMS_VERSION,
       app: { season: s.season, effects: s.effects, maintenance: s.maintenance, maintenanceText: s.maintenanceText, supportGreeting: s.supportGreeting, contacts: s.contacts, requiredChannel: s.requiredChannel, seller: s.seller } });
   }));
@@ -298,7 +306,7 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
   app.post('/api/orders/:id/review', route(async (req, res) => {
     const id = await addReview(db, req.userId, intId(req), req.body?.rating, req.body?.text);
     safe(notifier.reviewCreated(id));
-    res.json({ ok: true });
+    res.json({ ok: true, coins: await reviewReward(db, req.userId, intId(req)) });
   }));
   const codeTries = limiter(10 * k, 10 * 60_000, 'code_rate');
   // «Через вход»: покупатель вводит код из Telegram/TikTok, который запросил оператор.
@@ -350,6 +358,42 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
     // Чужой чек видит только админ, и только после кода 2FA (как вся админка). Остальным — «не найдено», без подсказки, что он существует.
     if (row.user_id !== req.userId && !(req.isAdmin && await adminVerified(req))) throw new AppError(404, 'missing');
     res.set('Cache-Control', 'private, max-age=600').type('image/webp').send(row.receipt);
+  }));
+
+  /* ---------- танга и розыгрыши ---------- */
+  const coinActs = limiter(30 * k, 60_000);
+  app.get('/api/coins', route(async (req, res) => { res.json(await coinsOverview(db, req.userId)); }));
+  /** Сколько танга можно списать в заказ: сервер считает по своей цене и прибыли, клиенту — только итог. */
+  app.post('/api/coins/max', route(async (req, res) => {
+    const pricing = await getPricing(db);
+    let price = 0, profit = 0;
+    if (req.body?.kind === 'product') {
+      ({ price, profit } = await productQuote(db, Number.isSafeInteger(req.body?.productId) ? req.body.productId : 0));
+    } else {
+      const q = Number.isSafeInteger(req.body?.units) ? quote(pricing, req.body?.kind as Kind, req.body.units) : null;
+      if (!q) throw new AppError(400, 'units');
+      price = q.price; profit = q.profit;
+    }
+    const [s, have] = await Promise.all([getCoinSettings(db), coinBalance(db, req.userId)]);
+    res.json({ max: Math.min(maxSpend(s, price, profit, pricing.minProfit), have), balance: have });
+  }));
+  app.post('/api/coins/checkin', route(async (req, res) => {
+    coinActs.hit(req.userId);
+    await requireSubscription(req);
+    res.json(await checkin(db, req.userId));
+  }));
+  app.post('/api/coins/tasks/:id/claim', route(async (req, res) => {
+    coinActs.hit(req.userId);
+    res.json(await claimTask(db, membership, req.userId, intId(req)));
+  }));
+  app.get('/api/giveaways', route(async (req, res) => { res.json(await listGiveaways(db, req.userId)); }));
+  app.get('/api/giveaways/:id', route(async (req, res) => { res.json(await getGiveaway(db, intId(req), req.userId)); }));
+  app.post('/api/giveaways/:id/join', route(async (req, res) => {
+    coinActs.hit(req.userId);
+    await requireTerms(req);
+    await requireSubscription(req);
+    await joinGiveaway(db, req.userId, intId(req), req.body?.count, requestKey(req.body?.requestKey));
+    res.json(await getGiveaway(db, intId(req), req.userId));
   }));
 
   /* ---------- поддержка ---------- */
@@ -473,10 +517,10 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
       db.query(`SELECT
                   (SELECT COUNT(*)::int FROM users) AS users,
                   (SELECT COUNT(*)::int FROM users WHERE created_at > now() - interval '1 day') AS users_day,
-                  (SELECT COALESCE(SUM(price),0)::int FROM orders WHERE status='done') AS revenue,
+                  (SELECT COALESCE(SUM(price - coins),0)::int FROM orders WHERE status='done') AS revenue,
                   (SELECT COALESCE(SUM(profit),0)::int FROM orders WHERE status='done') AS profit,
                   (SELECT COALESCE(SUM(amount),0)::int FROM ledger) AS balances,
-                  (SELECT COALESCE(SUM(price),0)::int FROM orders WHERE status='done' AND updated_at > now() - interval '1 day') AS revenue_day,
+                  (SELECT COALESCE(SUM(price - coins),0)::int FROM orders WHERE status='done' AND updated_at > now() - interval '1 day') AS revenue_day,
                   (SELECT COUNT(*)::int FROM topups WHERE status='pending') AS pending_topups,
                   (SELECT COUNT(*)::int FROM orders WHERE status IN ('paid','processing')) AS open_orders,
                   (SELECT COUNT(*)::int FROM support_tickets WHERE status='open' AND unread_admin > 0) AS unread_chats`),
@@ -605,6 +649,23 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
     res.json(await userProfile(db, userIdParam(req)));
   }));
 
+  app.get('/api/admin/coins', route(async (_req, res) => {
+    res.json({ settings: await getCoinSettings(db), stats: await coinStats(db), tasks: await adminTasks(db), giveaways: await adminGiveaways(db) });
+  }));
+  app.put('/api/admin/coins/settings', route(async (req, res) => { res.json(await saveCoinSettings(db, req.body ?? {})); }));
+  app.post('/api/admin/coins/tasks', route(async (req, res) => { res.json({ id: await saveTask(db, null, req.body ?? {}) }); }));
+  app.put('/api/admin/coins/tasks/:id', route(async (req, res) => { res.json({ id: await saveTask(db, intId(req), req.body ?? {}) }); }));
+  app.post('/api/admin/users/:id/coins', route(async (req, res) => {
+    res.json(await adjustCoins(db, userIdParam(req), req.userId, req.body?.amount, String(req.body?.note ?? ''), requestKey(req.body?.requestKey)));
+  }));
+  app.post('/api/admin/giveaways', route(async (req, res) => { res.json({ id: await createGiveaway(db, req.userId, req.body ?? {}) }); }));
+  app.post('/api/admin/giveaways/:id/draw', route(async (req, res) => {
+    const result = await drawGiveaway(db, intId(req));
+    const g = (await db.query('SELECT title, prize FROM giveaways WHERE id=$1', [intId(req)])).rows[0];
+    for (const w of result.winners) safe(notifier.giveawayWon(w.user_id, g.title, g.prize));
+    res.json(result);
+  }));
+  app.post('/api/admin/giveaways/:id/cancel', route(async (req, res) => { res.json(await cancelGiveaway(db, intId(req))); }));
   app.get('/api/admin/support', route(async (_req, res) => { res.json(await adminTickets(db)); }));
   app.get('/api/admin/support/:id', route(async (req, res) => { res.json(await adminTicket(db, intId(req))); }));
   app.post('/api/admin/support/:id/reply', route(async (req, res) => {

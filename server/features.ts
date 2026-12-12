@@ -195,7 +195,8 @@ export async function userProfile(db: Db, id: string) {
                      COALESCE(-SUM(amount) FILTER (WHERE kind='order'),0)::int - COALESCE(SUM(amount) FILTER (WHERE kind='refund'),0)::int AS spent
               FROM ledger WHERE user_id=$1`, [id]),
   ]);
-  return { user, balance: bal, topups: topups.rows, orders: orders.rows, ledger: ledger.rows, tickets: tickets.rows, totals: totals.rows[0] };
+  const coins = (await db.query('SELECT COALESCE(SUM(amount),0)::int AS b FROM coin_ledger WHERE user_id=$1', [id])).rows[0].b as number;
+  return { user, balance: bal, coins, topups: topups.rows, orders: orders.rows, ledger: ledger.rows, tickets: tickets.rows, totals: totals.rows[0] };
 }
 
 export async function setBlocked(db: Db, id: string, blocked: boolean, reason: string) {

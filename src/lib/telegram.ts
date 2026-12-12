@@ -53,7 +53,7 @@ export function paintChrome(theme: 'light' | 'dark') {
  * 2) Telegram кладёт подписанные данные входа (tgWebAppData) прямо в адрес. Убираем их из адреса сразу после загрузки:
  *    скопированная или пересланная ссылка не должна давать вход под вашим аккаунтом. Скрипт Telegram уже сохранил их у себя.
  */
-const allowedRoute = /^(|orders|order\/\d{1,10}|wallet|wallet\/topup|support|profile|reviews|stars|premium|steam|legal\/[a-z]{2,16}|c\/[a-z0-9-]{1,40}|p\/\d{1,10}|admin(\/[a-z]{2,16}(\/[\w-]{1,40})?)?)$/;
+const allowedRoute = /^(|orders|order\/\d{1,10}|wallet|wallet\/topup|support|profile|reviews|stars|premium|steam|coins|giveaways|giveaway\/\d{1,10}|legal\/[a-z]{2,16}|c\/[a-z0-9-]{1,40}|p\/\d{1,10}|admin(\/[a-z]{2,16}(\/[\w-]{1,40})?)?)$/;
 export function normalizeLaunchUrl() {
   const fromPath = decodeURIComponent(location.pathname).replace(/^\/+|\/+$/g, '');
   const hash = location.hash.replace(/^#\/?/, '');

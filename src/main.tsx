@@ -1,3 +1,4 @@
+import { CoinsScreen, GiveawayScreen, GiveawaysScreen } from './screens/Coins';
 import { StrictMode, Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles/tokens.css';
@@ -87,7 +88,7 @@ function App() {
   // Нативная кнопка «Назад» Telegram на внутренних экранах.
   const [first = '', second] = route.parts;
   const isTab = tabs.has(first) && !second;
-  const backTo = first === 'order' ? 'orders' : first === 'wallet' ? 'wallet'
+  const backTo = first === 'order' ? 'orders' : first === 'wallet' ? 'wallet' : first === 'giveaway' ? 'giveaways' : first === 'giveaways' ? 'coins'
     : first === 'admin' ? (!second ? 'profile' : second === 'chat' ? 'admin/chats' : second === 'user' ? 'admin/users' : second === 'category' ? 'admin/catalog'
       : second === 'product' ? 'admin/category/' + (route.params.get('cat') ?? '') : 'admin') : first === 'p' ? '' : '';
   useEffect(() => {
@@ -147,6 +148,9 @@ function App() {
     case 'support': screen = <Support />; break;
     case 'legal': screen = <LegalScreen key={second} id={second ?? 'terms'} />; break;
     case 'reviews': screen = <ReviewsScreen />; break;
+    case 'coins': screen = <CoinsScreen />; break;
+    case 'giveaways': screen = <GiveawaysScreen />; break;
+    case 'giveaway': screen = <GiveawayScreen key={second} id={Number(second) || 0} />; break;
     case 'c': screen = <CategoryScreen key={second} id={second ?? ''} />; break;
     case 'p': screen = <ProductScreen key={second} id={Number(second) || 0} />; break;
     case 'admin': screen = <Suspense fallback={<main className="screen no-tabs"><Skeleton height={300} /></main>}><Admin key={route.parts.join('/')} section={second ?? ''} id={route.parts[2] ?? ''} query={route.params} /></Suspense>; break;

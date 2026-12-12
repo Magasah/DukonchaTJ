@@ -1,6 +1,7 @@
+import { CoinAdjust } from './AdminCoins';
 import { useEffect, useRef, useState } from 'react';
 import { api, newKey } from '../lib/api';
-import { date, parseMoney, tjs } from '../lib/format';
+import { date, num, parseMoney, tjs } from '../lib/format';
 import { go, useQuery } from '../lib/hooks';
 import { openLink } from '../lib/telegram';
 import { ChatMessages, type ChatMessage } from '../ui/Chat';
@@ -74,7 +75,7 @@ export function Chat({ id }: { id: number }) {
 type UserRow = { id: string; username: string; first_name: string; last_name: string; photo_url: string; blocked: boolean; created_at: string; seen_at: string; balance: number; orders: number };
 type Profile = {
   user: UserRow & { lang: string; language_code: string; is_premium: boolean; block_reason: string; admin_note: string };
-  balance: number; totals: { topped: number; spent: number };
+  balance: number; coins?: number; totals: { topped: number; spent: number };
   topups: { id: string; amount: number; fee: number; pay_amount: number; method_name: string; status: string; reason: string; created_at: string }[];
   orders: (Order & { cost: number; profit: number })[];
   ledger: { id: number; amount: number; kind: string; note: string; created_at: string }[];
@@ -123,6 +124,7 @@ export function UserProfile({ id }: { id: string }) {
       <div className="stat"><span className="t-foot">Пополнил всего</span><b>{tjs(p.totals.topped)}</b></div>
       <div className="stat"><span className="t-foot">Потратил</span><b>{tjs(p.totals.spent)}</b></div>
       <div className="stat"><span className="t-foot">Заказов</span><b>{p.orders.length}</b></div>
+      <div className="stat"><span className="t-foot">Танга</span><b>{num(p.coins ?? 0)}</b></div>
     </div>
     <Group header="Аккаунт" footer="E-mail Telegram не передаёт. Здесь всё, что приходит от Telegram при входе.">
       <Row title="Telegram ID" value={u.id} />
@@ -134,6 +136,7 @@ export function UserProfile({ id }: { id: string }) {
     </Group>
     <Group>
       <Row onClick={() => setAdjust(true)} icon={<Tile icon="wallet" tone="green" />} title="Начислить / списать" />
+      <CoinAdjust id={id} onDone={data.reload} />
       <Row onClick={async () => { try { await api(`/admin/users/${id}/sessions/reset`, { body: {} }); toast('Сессии сброшены'); } catch (error) { toast(errorText(t, error), 'error'); } }}
         icon={<Tile icon="logout" tone="orange" />} title="Сбросить сессии" sub="Выйдет на всех устройствах, войдёт заново через Telegram" />
       <Row onClick={() => u.blocked ? void block(false) : setBlocking(true)} icon={<Tile icon="shield" tone="red" />} title={u.blocked ? 'Разблокировать' : 'Заблокировать'} tone={u.blocked ? undefined : 'danger'} />

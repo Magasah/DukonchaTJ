@@ -15,6 +15,8 @@
   --warning: #FF9F0A;
   --danger: #FF3B30;
   --star: #FFB800;
+  --coin: #E09A00;        /* танга: суммы, бейджи, плитки (не кнопки) */
+  --coin-soft: rgba(255, 201, 60, .18);
   --premium: linear-gradient(135deg, #A855F7, #6366F1);
   --steam: #1B2838;
   --segment-on: #FFFFFF;
@@ -50,6 +52,8 @@
   --warning: #FFB340;
   --danger: #FF453A;
   --star: #FFC93C;
+  --coin: #FFC93C;
+  --coin-soft: rgba(255, 201, 60, .16);
   --steam: #2A475E;
   --segment-on: #000000;
   --scrim: rgba(0, 0, 0, .6);

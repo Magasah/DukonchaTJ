@@ -87,6 +87,16 @@ export async function shopProduct(db: Db, id: number) {
   };
 }
 
+/** Цена и прибыль товара для витрины (сколько танга можно списать). */
+export async function productQuote(db: Db, id: number) {
+  const pricing = await getPricing(db);
+  const row = (await db.query<Product & { cat: Category }>(
+    `SELECT p.*, row_to_json(c.*) AS cat FROM products p JOIN categories c ON c.id=p.category_id WHERE p.id=$1 AND p.active AND NOT p.archived AND c.active`, [id])).rows[0];
+  const price = row && sellable(row) ? priced(pricing, row.cat, row) : null;
+  if (!price) throw new AppError(404, 'missing');
+  return { price: price.price, profit: price.profit };
+}
+
 /** Для заказа: товар + категория + цена, строка товара заблокирована (остаток). */
 export async function lockProductForOrder(client: Tx, id: number) {
   const row = (await client.query<Product & { cat: Category }>(

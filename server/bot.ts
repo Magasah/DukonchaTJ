@@ -7,6 +7,7 @@ import { esc, tjs } from './money.ts';
 import { safe, type Notifier } from './notify.ts';
 import { balance, requestLoginCode, reviewTopup, setOrderStatus, AppError } from './store.ts';
 import { adminReply, userMessage } from './features.ts';
+import { setReferrer } from './coins.ts';
 import { randomUUID } from 'node:crypto';
 import { upsertUser } from './store.ts';
 import { getApp } from './features.ts';
@@ -193,6 +194,9 @@ export function createBot(db: Db, config: Config): BotHandle {
         await remember('ticket', String(ticketId), chat, sent.message_id, true);
       }));
     },
+    async giveawayWon(userId, title, prize) {
+      await tellUser(userId, (l) => bt(l, 'giveawayWon', { title: esc(title), prize: esc(prize) }), 'giveaways');
+    },
     async supportReply(userId, text) {
       await tellUser(userId, (l) => bt(l, 'supportReply', { text: esc(text) }), 'support');
     },
@@ -241,8 +245,15 @@ export function createBot(db: Db, config: Config): BotHandle {
       await refreshAdminCards('order', String(id), card);
       const o = card.o;
       if (o.status === 'processing') await tellUser(o.user_id, (l) => bt(l, 'orderProcessing', { id: o.id, title: esc(o.title) }), `order/${o.id}`);
-      if (o.status === 'done') await tellUser(o.user_id, (l) => bt(l, 'orderDone', { id: o.id, title: esc(o.title) }) + (o.delivery ? bt(l, 'orderCode', { code: esc(o.delivery) }) : '') + bt(l, 'orderThanks'), `order/${o.id}`);
-      if (o.status === 'cancelled') await tellUser(o.user_id, (l) => bt(l, 'orderCancelled', { id: o.id, reason: esc(reasonText(l, o.cancel_reason)), amount: tjs(o.price) }), `order/${o.id}`);
+      if (o.status === 'done') {
+        const coins = (await db.query("SELECT amount FROM coin_ledger WHERE kind='cashback' AND ref=$1 AND user_id=$2", [String(o.id), o.user_id])).rows[0]?.amount ?? 0;
+        await tellUser(o.user_id, (l) => bt(l, 'orderDone', { id: o.id, title: esc(o.title) }) + (o.delivery ? bt(l, 'orderCode', { code: esc(o.delivery) }) : '') + (coins ? bt(l, 'orderCashback', { coins }) : '') + bt(l, 'orderThanks'), `order/${o.id}`);
+        // Первый заказ приглашённого друга — порадуем пригласившего.
+        const ref = (await db.query("SELECT user_id, amount FROM coin_ledger WHERE kind='referral' AND ref=$1 AND created_at > now() - interval '10 minutes'", [String(o.user_id)])).rows[0];
+        if (ref) await tellUser(String(ref.user_id), (l) => bt(l, 'referralReward', { coins: ref.amount }), 'coins');
+      }
+      if (o.status === 'cancelled') await tellUser(o.user_id, (l) => bt(l, 'orderCancelled', { id: o.id, reason: esc(reasonText(l, o.cancel_reason)), amount: tjs(o.price - (o.coins ?? 0)) })
+        + (o.coins ? bt(l, 'coinsBack', { coins: o.coins }) : ''), `order/${o.id}`);
     },
   };
 
@@ -380,6 +391,8 @@ export function createBot(db: Db, config: Config): BotHandle {
   bot.command('start', async (ctx) => {
     if (ctx.chat.type !== 'private' || !ctx.from) return;
     await saveUser(ctx.from);
+    // Ссылка-приглашение t.me/бот?start=ref_123: привязываем пригласившего (только новым, см. coins.ts).
+    if (typeof ctx.match === 'string' && ctx.match.startsWith('ref_')) await setReferrer(db, String(ctx.from.id), ctx.match).catch(() => {});
     const st = await userState(String(ctx.from.id));
     if (st?.blocked) return void ctx.reply(bt(asLang(st.lang), 'blocked'));
     if (!st?.lang_chosen) {

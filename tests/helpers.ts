@@ -28,6 +28,7 @@ export async function setup(env: Record<string, string> = {}, members: Set<strin
     async orderUpdated(id) { events.push('updated:' + id); },
     async supportMessage(id) { events.push('support:' + id); },
     async supportPhoto(id) { events.push('support-photo:' + id); },
+    async giveawayWon(userId) { events.push('won:' + userId); },
     async supportReply(userId) { events.push('reply:' + userId); },
     async balanceAdjusted(userId, amount) { events.push(`adjust:${userId}:${amount}`); },
     async reviewCreated(id) { events.push('review:' + id); },

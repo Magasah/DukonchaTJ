@@ -1,6 +1,7 @@
 import type { Lang } from '../i18n';
 import { tjs } from '../lib/format';
 import { openLink } from '../lib/telegram';
+import { CoinsRow } from './Coins';
 import { Badge, Group, Row, Screen, Segmented, Switch, Tile, useApp } from '../ui';
 import { docTitle, legalDocs } from '../legal';
 import { langs } from '../i18n';
@@ -25,6 +26,7 @@ export function Profile({ theme, setTheme, setLang, decor, setDecor }: { theme: 
     </div>
     <Group>
       <Row href="#/wallet" icon={<Tile icon="wallet" tone="blue" />} title={t.balance} value={tjs(me.balance)} />
+      <CoinsRow />
       <Row href="#/orders" icon={<Tile icon="bag" tone="green" />} title={t.myOrders} />
     </Group>
     <Group header={t.language}>
