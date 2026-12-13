@@ -154,3 +154,11 @@ test('шуточные данные не проходят; «данные нев
   assert.equal(after.fixOrder, null);
   assert.equal((await u(`/orders/${order.id}`)).body.status, 'cancelled');
 });
+
+test('почта аккаунта для подписок ИИ: нижний регистр, мусор не проходит', () => {
+  assert.equal(cleanInput('email', '  Muhammad.Dev+ai@Gmail.com '), 'muhammad.dev+ai@gmail.com');
+  assert.equal(cleanInput('email', 'user@mail.co.uk'), 'user@mail.co.uk');
+  for (const bad of ['', 'test', 'a@b', 'a b@gmail.com', '@gmail.com', 'x@gmail.c', 'a@gmail.com<script>', 123])
+    assert.equal(cleanInput('email', bad), null, String(bad));
+  assert.equal(cleanSecret('email', 'anything'), '');   // пароль для подписок не принимаем вовсе
+});

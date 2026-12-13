@@ -3,13 +3,15 @@ import type { Db, Tx } from './db.ts';
 import { productPrice, type Pricing } from './pricing.ts';
 import { AppError, getPricing } from './store.ts';
 
-export type InputType = 'tg_username' | 'game_id' | 'tiktok' | 'steam_login' | 'install_id' | 'none' | 'tg_login' | 'tiktok_login';
+export type InputType = 'tg_username' | 'game_id' | 'tiktok' | 'steam_login' | 'install_id' | 'none' | 'tg_login' | 'tiktok_login' | 'email';
 /** Товары «через вход»: продавец входит в аккаунт покупателя. */
+export const areas = ['telegram', 'games', 'ai', 'social', 'services'] as const;
+export type Area = typeof areas[number];
 export const loginTypes: InputType[] = ['tg_login', 'tiktok_login'];
 export type Category = {
   id: string; title: string; title_tj: string; subtitle: string; subtitle_tj: string; description: string; icon: string;
   layout: 'packages' | 'listings'; input_type: InputType; input_label: string; input_hint: string;
-  delivery: 'manual' | 'code'; redeem_url: string; markup_bps: number; position: number; active: boolean;
+  delivery: 'manual' | 'code'; redeem_url: string; markup_bps: number; position: number; active: boolean; area: Area; popular: boolean;
 };
 export type Product = {
   id: number; category_id: string; title: string; title_tj: string; description: string; description_tj: string; images: string[];
@@ -26,6 +28,8 @@ export function cleanInput(type: InputType, raw: unknown): string | null {
   if (type === 'tg_username') return /^[A-Za-z][A-Za-z0-9_]{3,31}$/.test(v) ? v : null;
   if (type === 'tiktok') return /^[A-Za-z0-9_.]{2,24}$/.test(v) ? v : null;
   if (type === 'steam_login') return /^[A-Za-z0-9_.-]{2,64}$/.test(v) ? v : null;
+  // Почта аккаунта (подписки ИИ): обычный адрес, без пробелов; храним в нижнем регистре.
+  if (type === 'email') { const t = raw.trim().toLowerCase(); return t.length <= 254 && /^[a-z0-9._%+-]{1,64}@[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63})*\.[a-z]{2,24}$/.test(t) ? t : null; }
   if (type === 'install_id') return /^[0-9a-fA-F]{32}$/.test(v) ? v.toLowerCase() : null;
   // Вход в Telegram — по номеру телефона: +992 900 12 34 56 → +992900123456 (8–15 цифр, любая страна).
   if (type === 'tg_login') { const d = raw.replace(/[\s()-]/g, ''); return /^\+?\d{8,15}$/.test(d) ? '+' + d.replace(/^\+/, '') : null; }
@@ -137,18 +141,20 @@ export async function saveCategory(db: Db, id: string, b: Record<string, unknown
     redeem_url: text(b.redeem_url, 200),
   };
   if (!/^[a-z0-9-]{2,32}$/.test(id) || Object.values(fields).some((v) => v === null) || !fields.title ||
-      !['packages', 'listings'].includes(String(b.layout)) || !['tg_username', 'game_id', 'tiktok', 'steam_login', 'install_id', 'none', 'tg_login', 'tiktok_login'].includes(String(b.input_type)) ||
+      !['packages', 'listings'].includes(String(b.layout)) || !['tg_username', 'game_id', 'tiktok', 'steam_login', 'install_id', 'none', 'tg_login', 'tiktok_login', 'email'].includes(String(b.input_type)) ||
       !['manual', 'code'].includes(String(b.delivery)) || optInt(b.markup_bps, 0, 50_000) == null || !Number.isSafeInteger(b.position) || typeof b.active !== 'boolean')
     throw new AppError(400, 'invalid');
+  const area = b.area === undefined ? 'games' : b.area, popular = b.popular === undefined ? false : b.popular;
+  if (!areas.includes(area as Area) || typeof popular !== 'boolean') throw new AppError(400, 'invalid');
   if (fields.icon && !imagePath.test(fields.icon!)) throw new AppError(400, 'image');
   if (fields.redeem_url && !/^https:\/\/[^\s"'<>]+$/.test(fields.redeem_url!)) throw new AppError(400, 'link');
   await db.query(
-    `INSERT INTO categories (id, title, title_tj, subtitle, subtitle_tj, description, icon, layout, input_type, input_label, input_hint, delivery, redeem_url, markup_bps, position, active)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+    `INSERT INTO categories (id, title, title_tj, subtitle, subtitle_tj, description, icon, layout, input_type, input_label, input_hint, delivery, redeem_url, markup_bps, position, active, area, popular)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
      ON CONFLICT (id) DO UPDATE SET title=$2, title_tj=$3, subtitle=$4, subtitle_tj=$5, description=$6, icon=$7, layout=$8, input_type=$9, input_label=$10,
-       input_hint=$11, delivery=$12, redeem_url=$13, markup_bps=$14, position=$15, active=$16`,
+       input_hint=$11, delivery=$12, redeem_url=$13, markup_bps=$14, position=$15, active=$16, area=$17, popular=$18`,
     [id, fields.title, fields.title_tj, fields.subtitle, fields.subtitle_tj, fields.description, fields.icon, b.layout, b.input_type, fields.input_label,
-      fields.input_hint, b.delivery, fields.redeem_url, b.markup_bps, b.position, b.active]);
+      fields.input_hint, b.delivery, fields.redeem_url, b.markup_bps, b.position, b.active, area, popular]);
   return adminCatalog(db);
 }
 

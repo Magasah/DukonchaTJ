@@ -8,7 +8,7 @@ import { go, useKeyboardFlag, useOnResume, useRoute } from './lib/hooks';
 import { initTelegram, normalizeLaunchUrl, paintChrome, tg } from './lib/telegram';
 import { AppContext, Button, ErrorState, Icon, Skeleton, TabBar, useToastState, type AppConfig, type Banner, type Me } from './ui';
 import { SeasonEffects } from './ui/Decor';
-import { CategoryScreen, ProductScreen } from './screens/Catalog';
+import { CatalogScreen, CategoryScreen, ProductScreen } from './screens/Catalog';
 import { LegalScreen, ReviewSheet, ReviewsScreen, TermsGate } from './screens/Trust';
 import { Splash, SubscribeGate } from './screens/Brand';
 // Админка грузится отдельным файлом только у админа: покупатель не скачивает её код.
@@ -166,6 +166,7 @@ function App() {
     case 'giveaways': screen = <GiveawaysScreen />; break;
     case 'leaders': screen = <LeadersScreen />; break;
     case 'giveaway': screen = <GiveawayScreen key={second} id={Number(second) || 0} />; break;
+    case 'catalog': screen = <CatalogScreen />; break;
     case 'c': screen = <CategoryScreen key={second} id={second ?? ''} />; break;
     case 'p': screen = <ProductScreen key={second} id={Number(second) || 0} />; break;
     case 'admin': screen = <Suspense fallback={<main className="screen no-tabs"><Skeleton height={300} /></main>}><Admin key={route.parts.join('/')} section={second ?? ''} id={route.parts[2] ?? ''} query={route.params} /></Suspense>; break;

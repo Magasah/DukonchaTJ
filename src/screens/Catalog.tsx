@@ -8,12 +8,14 @@ import { Lightbox } from '../ui/Lightbox';
 import { Checkout } from './Checkout';
 
 /* ---------- типы и помощники ---------- */
-export type InputType = 'tg_username' | 'game_id' | 'tiktok' | 'steam_login' | 'install_id' | 'none' | 'tg_login' | 'tiktok_login';
+export type InputType = 'tg_username' | 'game_id' | 'tiktok' | 'steam_login' | 'install_id' | 'none' | 'tg_login' | 'tiktok_login' | 'email';
 export const isLogin = (t: InputType) => t === 'tg_login' || t === 'tiktok_login';
 export type Category = {
   id: string; title: string; title_tj: string; subtitle: string; subtitle_tj: string; description: string; icon: string;
   layout: 'packages' | 'listings'; input_type: InputType; input_label: string; input_hint: string; delivery: 'manual' | 'code'; redeem_url: string;
+  area: Area; popular: boolean;
 };
+export type Area = 'telegram' | 'games' | 'ai' | 'social' | 'services';
 export type ShopItem = { id: number; category_id: string; section?: string; title: string; title_tj: string; image: string; units: number | null; region: string; price: number; compare_at: number | null; stock: number | null };
 export type Shop = { categories: Category[]; products: ShopItem[] };
 
@@ -24,11 +26,12 @@ const inputOk: Record<InputType, (v: string) => boolean> = {
   tiktok: (v) => /^@?[A-Za-z0-9_.]{2,24}$/.test(v.trim()),
   steam_login: (v) => /^[A-Za-z0-9_.-]{2,64}$/.test(v.trim()),
   install_id: (v) => /^[0-9a-fA-F]{32}$/.test(v.trim()),
+  email: (v) => /^[a-z0-9._%+-]{1,64}@[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63})*\.[a-z]{2,24}$/i.test(v.trim()),
   tg_login: (v) => /^\+?\d{8,15}$/.test(v.replace(/[\s()-]/g, '')),
   tiktok_login: (v) => /^[^\s@]{1,64}@[^\s@]{1,190}\.[a-z]{2,}$/i.test(v.trim()) || /^\+?\d{8,15}$/.test(v.replace(/[\s()-]/g, ''))
     || (/^@?[A-Za-z0-9_.]{2,24}$/.test(v.trim()) && !/^(.)\1+$/.test(v.trim().replace(/^@/, ''))),
 };
-const clean = (type: InputType, v: string) => type === 'none' ? '' : type === 'tg_login' ? '+' + v.replace(/[\s()+-]/g, '') : type === 'tiktok_login' ? v.trim().replace(/^@/, '') : v.trim().replace(/^@/, '');
+const clean = (type: InputType, v: string) => type === 'none' ? '' : type === 'tg_login' ? '+' + v.replace(/[\s()+-]/g, '') : type === 'tiktok_login' ? v.trim().replace(/^@/, '') : type === 'email' ? v.trim().toLowerCase() : v.trim().replace(/^@/, '');
 
 /** Что вводит покупатель: получатель, а для товаров «через вход» — ещё пароль и согласие. */
 export type Recipient = { value: string; secret: string; consent: boolean };
@@ -65,12 +68,12 @@ export function RecipientInput({ type, label, hint, value, onChange, touched, as
   if (type === 'none') return null;
   const set = (patch: Partial<Recipient>) => onChange({ ...value, ...patch });
   const placeholder = type === 'game_id' ? '291757423' : type === 'install_id' ? t.installHint : type === 'tg_login' ? '+992 900 12 34 56'
-    : type === 'tiktok_login' ? t.tiktokLoginPh : type === 'steam_login' ? t.steamLoginPh : 'username';
-  const icon = type === 'game_id' || type === 'install_id' ? 'gamepad' : type === 'tg_login' ? 'user' : 'at';
+    : type === 'tiktok_login' ? t.tiktokLoginPh : type === 'steam_login' ? t.steamLoginPh : type === 'email' ? 'name@gmail.com' : 'username';
+  const icon = type === 'game_id' || type === 'install_id' ? 'gamepad' : type === 'tg_login' ? 'user' : type === 'email' ? 'mail' : 'at';
   const login = isLogin(type);
   return <>
     <Field label={label ?? (type === 'tg_login' ? t.tgLoginPhone : type === 'tiktok_login' ? t.tiktokLogin : '')} value={value.value} onChange={(v) => set({ value: v })}
-      inputMode={type === 'game_id' ? 'numeric' : type === 'tg_login' ? 'tel' : 'text'} prefix={<Icon name={icon} />} placeholder={placeholder} aside={aside}
+      inputMode={type === 'game_id' ? 'numeric' : type === 'tg_login' ? 'tel' : type === 'email' ? 'email' : 'text'} prefix={<Icon name={icon} />} placeholder={placeholder} aside={aside}
       error={touched && !inputOk[type](value.value) && t.inputError} hint={hint || undefined} />
     {login && <>
       <label className="field">
@@ -147,24 +150,69 @@ export function Price({ price, was, big }: { price: number; was: number | null; 
   </span>;
 }
 
-/* ---------- главная: ряд игр под баннерами ---------- */
-export function CategoryStrip() {
-  const { t } = useApp();
+/* ---------- каталог как библиотека приложений iOS: плитки 4 в ряд ---------- */
+type Tile = { key: string; href: string; icon: string; label: string; area: Area; popular: boolean; pos: number };
+const AREAS: Area[] = ['telegram', 'ai', 'games', 'social', 'services'];
+
+/** Все плитки каталога: Stars/Premium/Steam — свои экраны, остальное — категории из базы. */
+function useTiles() {
   const shop = useShop();
   const title = useTitle();
-  const fixed = [
-    { href: '#/stars', icon: '/catalog/icons/telegram.webp', label: 'Telegram' },
-    { href: '#/steam', icon: '/catalog/icons/steam.webp', label: 'Steam' },
+  const tiles: Tile[] = [
+    { key: 'stars', href: '#/stars', icon: '/catalog/icons/stars.svg', label: 'Stars', area: 'telegram', popular: true, pos: -3 },
+    { key: 'premium', href: '#/premium', icon: '/catalog/icons/premium.svg', label: 'Premium', area: 'telegram', popular: true, pos: -2 },
+    { key: 'steam', href: '#/steam', icon: '/catalog/icons/steam.webp', label: 'Steam', area: 'games', popular: false, pos: -1 },
+    ...(shop.data?.categories ?? []).filter((c) => c.id !== PREMIUM_LOGIN)
+      .map((c, i) => ({ key: c.id, href: '#/c/' + c.id, icon: c.icon, label: title(c), area: c.area ?? 'games', popular: !!c.popular, pos: i })),
   ];
-  const cats = (shop.data?.categories ?? []).filter((c) => c.id !== PREMIUM_LOGIN);
+  return { tiles, loading: !shop.data && !shop.error };
+}
+
+function AppTile({ tile }: { tile: Tile }) {
+  return <a className="app-tile" href={tile.href} onClick={() => haptic.tap()}>
+    <img src={tile.icon} alt="" loading="lazy" decoding="async" /><span>{tile.label}</span>
+  </a>;
+}
+
+/** Главная: популярное — 7 плиток и «Все» восьмой, без горизонтальной прокрутки. */
+export function CategoryStrip() {
+  const { t } = useApp();
+  const { tiles, loading } = useTiles();
+  const popular = tiles.filter((x) => x.popular).slice(0, 7);
   return <section className="group">
-    <div className="group-header t-caps">{t.games}</div>
-    <div className="strip">
-      {fixed.map((x) => <a key={x.href} className="app-icon" href={x.href} onClick={() => haptic.tap()}><img src={x.icon} alt="" /><span>{x.label}</span></a>)}
-      {cats.map((c) => <a key={c.id} className="app-icon" href={'#/c/' + c.id} onClick={() => haptic.tap()}><img src={c.icon} alt="" loading="lazy" /><span>{title(c)}</span></a>)}
-      {!shop.data && [1, 2, 3].map((i) => <span key={i} className="app-icon"><span className="skeleton" style={{ width: 64, height: 64, borderRadius: 18 }} /></span>)}
+    <div className="group-header group-header-row"><span className="t-caps">{t.popular}</span><a className="link-btn t-sub" href="#/catalog" onClick={() => haptic.tap()}>{t.all}</a></div>
+    <div className="card app-grid">
+      {loading ? Array.from({ length: 8 }, (_, i) => <span key={i} className="app-tile"><span className="skeleton app-tile-ph" /></span>)
+        : <>
+          {popular.map((x) => <AppTile key={x.key} tile={x} />)}
+          <a className="app-tile" href="#/catalog" onClick={() => haptic.tap()}>
+            <span className="app-tile-all"><Icon name="grid" size={26} /></span><span>{t.all}</span>
+          </a>
+        </>}
     </div>
   </section>;
+}
+
+/** #/catalog — все товары по разделам: Telegram, ИИ, игры, соцсети. Поиск по названию. */
+export function CatalogScreen() {
+  const { t } = useApp();
+  const { tiles, loading } = useTiles();
+  const [q, setQ] = useState('');
+  const query = q.trim().toLowerCase();
+  const found = query ? tiles.filter((x) => x.label.toLowerCase().includes(query)) : tiles;
+  return <Screen title={t.catalog} back="" tabs={false}>
+    <Field value={q} onChange={setQ} placeholder={t.catalogSearch} prefix={<Icon name="search" />} />
+    {loading && <Skeleton height={220} />}
+    {!loading && AREAS.map((area) => {
+      const list = found.filter((x) => x.area === area).sort((a, b) => a.pos - b.pos);
+      if (!list.length) return null;
+      return <section key={area} className="group">
+        <div className="group-header t-caps">{t['area_' + area as keyof typeof t] as string}</div>
+        <div className="card app-grid">{list.map((x) => <AppTile key={x.key} tile={x} />)}</div>
+      </section>;
+    })}
+    {!loading && !found.length && <Empty icon="search" title={t.catalogNotFound} />}
+  </Screen>;
 }
 
 /* ---------- главная: быстрая покупка (как блок Playerok) ---------- */

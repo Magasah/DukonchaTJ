@@ -9,6 +9,7 @@ type Calc = { cost: number; price: number; floor: number; bankFee: number; profi
 type Cat = {
   id: string; title: string; title_tj: string; subtitle: string; subtitle_tj: string; description: string; icon: string; layout: 'packages' | 'listings';
   input_type: InputType; input_label: string; input_hint: string; delivery: 'manual' | 'code'; redeem_url: string; markup_bps: number; position: number; active: boolean;
+  area: 'telegram' | 'games' | 'ai' | 'social' | 'services'; popular: boolean;
 };
 type Prod = {
   id: number; category_id: string; title: string; title_tj: string; description: string; description_tj: string; images: string[]; units: number | null; region: string;
@@ -19,7 +20,7 @@ type Data = { categories: Cat[]; products: Prod[] };
 
 const problems: Record<string, string> = { no_cost: 'Укажите закупку', fixed_too_low: 'Цена ниже закупки', sold_out: 'Продано', cost_estimated: 'Закупка примерная' };
 const inputTypes: { value: InputType; label: string }[] = [
-  { value: 'game_id', label: 'ID игрока' }, { value: 'install_id', label: 'ID установки' }, { value: 'tg_username', label: 'Username TG' }, { value: 'tg_login', label: 'Вход: Telegram' }, { value: 'tiktok_login', label: 'Вход: TikTok' }, { value: 'tiktok', label: 'Ник TikTok' }, { value: 'none', label: 'Не нужно' },
+  { value: 'game_id', label: 'ID игрока' }, { value: 'install_id', label: 'ID установки' }, { value: 'tg_username', label: 'Username TG' }, { value: 'tg_login', label: 'Вход: Telegram' }, { value: 'tiktok_login', label: 'Вход: TikTok' }, { value: 'tiktok', label: 'Ник TikTok' }, { value: 'email', label: 'Почта аккаунта' }, { value: 'none', label: 'Не нужно' },
 ];
 const money = (v: number | null) => v === null ? '' : String(v / 100).replace('.', ',');
 const toInt = (s: string) => { const v = Math.round(Number(s.replace(',', '.').replace(/\s/g, '')) * 100); return s.trim() && Number.isFinite(v) && v > 0 ? v : null; };
@@ -87,6 +88,12 @@ export function AdminCategory({ id }: { id: string }) {
       {cat.delivery === 'code' && <Field label="Ссылка активации (необязательно)" value={cat.redeem_url} onChange={(v) => set({ redeem_url: v.trim() })} placeholder="https://www.roblox.com/redeem" />}
       <span className="t-caps">Вид витрины</span>
       <Segmented<'packages' | 'listings'> value={cat.layout} onChange={(v) => set({ layout: v })} options={[{ value: 'packages', label: 'Пакеты' }, { value: 'listings', label: 'Лоты с фото' }]} />
+      <span className="t-caps">Раздел каталога</span>
+      <Segmented<Cat['area']> value={cat.area} onChange={(v) => set({ area: v })} options={[{ value: 'telegram', label: 'TG' }, { value: 'ai', label: 'ИИ' }, { value: 'games', label: 'Игры' }, { value: 'social', label: 'Соц' }, { value: 'services', label: 'Серв.' }]} />
+      <button type="button" className="check-row" aria-pressed={cat.popular} onClick={() => set({ popular: !cat.popular })}>
+        <span className="checkbox">{cat.popular && <Icon name="check" size={16} />}</span>
+        <span className="t-sub">Показывать на главной в «Популярном»</span>
+      </button>
       <Button variant="secondary" onClick={() => save()}>{t.save}</Button>
     </Card>
   </>;
