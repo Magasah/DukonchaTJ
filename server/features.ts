@@ -168,6 +168,25 @@ export async function adminReply(db: Db, id: number, adminId: string, text: stri
   return rows[0].user_id as string;
 }
 
+/**
+ * Админ сам пишет покупателю (из профиля или заказа). Сообщение ложится в его чат поддержки (открывается, если закрыт),
+ * а бот присылает его в Telegram — работает и без @username. Возвращает id чата.
+ */
+export async function adminMessageUser(db: Db, userId: string, adminId: string, text: string, orderId?: number) {
+  const body = text.trim().slice(0, 2000);
+  if (!body) throw new AppError(400, 'text');
+  const clean = (orderId ? `Заказ №${orderId}: ` : '') + body;
+  return tx(db, async (client) => {
+    const user = (await client.query('SELECT id FROM users WHERE id=$1 FOR UPDATE', [userId])).rows[0];
+    if (!user) throw new AppError(404, 'missing');
+    let ticket = (await client.query("SELECT id FROM support_tickets WHERE user_id=$1 AND status='open'", [userId])).rows[0];
+    if (!ticket) ticket = (await client.query('INSERT INTO support_tickets (user_id) VALUES ($1) RETURNING id', [userId])).rows[0];
+    await client.query('UPDATE support_tickets SET unread_user=unread_user+1, unread_admin=0, updated_at=now() WHERE id=$1', [ticket.id]);
+    await client.query("INSERT INTO support_messages (ticket_id, author, admin_id, text) VALUES ($1,'admin',$2,$3)", [ticket.id, adminId, clean]);
+    return { ticketId: ticket.id as number, text: clean };
+  });
+}
+
 /* ---------- пользователи (для админа) ---------- */
 export async function searchUsers(db: Db, q: string) {
   const query = q.trim().replace(/^@/, '');

@@ -1,4 +1,5 @@
 import { CoinAdjust } from './AdminCoins';
+import { ContactUser } from './AdminContact';
 import { Avatar } from '../ui/Avatar';
 import { useEffect, useRef, useState } from 'react';
 import { api, newKey } from '../lib/api';
@@ -160,6 +161,7 @@ export function UserProfile({ id }: { id: string }) {
       <div className="stat"><span className="t-foot">Заказов</span><b>{p.orders.length}</b></div>
       <div className="stat"><span className="t-foot">Танга</span><b>{num(p.coins ?? 0)}</b></div>
     </div>
+    <ContactUser userId={u.id} username={u.username} name={u.first_name} lang={u.lang} />
     <Group header="Аккаунт" footer="E-mail Telegram не передаёт. Здесь всё, что приходит от Telegram при входе.">
       <Row title="Telegram ID" value={u.id} />
       <Row title="Регистрация" value={date(u.created_at, lang)} />

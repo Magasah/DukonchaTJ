@@ -8,11 +8,12 @@ import { AdminCatalogHome, AdminCategory, AdminProduct } from './AdminCatalog';
 import { SecurityAdmin, TwoFactorGate } from './AdminSecurity';
 import { BroadcastAdmin } from './AdminBroadcast';
 import { CoinsAdmin } from './AdminCoins';
+import { ContactUser } from './AdminContact';
 import { kindTile, type Order } from './Orders';
 
 type AdminTopup = { id: string; amount: number; fee: number; pay_amount: number; method_name: string; status: string; reason: string; submitted_at: string; created_at: string; user_id: string; username: string; first_name: string;
   receipt_similar?: string | null; receipt_distance?: number | null; similar_status?: string; similar_other_user?: boolean };
-type AdminOrder = Order & { cost: number; profit: number; user_id: string; username: string; first_name: string; delivery_mode?: string | null; input_label?: string | null; input_type?: string | null;
+type AdminOrder = Order & { cost: number; profit: number; user_id: string; username: string; first_name: string; lang?: string; delivery_mode?: string | null; input_label?: string | null; input_type?: string | null;
   has_secret?: boolean; fix_requested_at?: string | null; fix_submitted_at?: string | null; fix_reason?: string; fix_count?: number; code_requested_at?: string | null; code_submitted_at?: string | null; has_code?: boolean; secret_wiped_at?: string | null };
 export type Stats = { users: number; users_day: number; revenue: number; profit: number; balances: number; revenue_day: number; pending_topups: number; open_orders: number; unread_chats: number };
 type Overview = { topups: AdminTopup[]; orders: AdminOrder[]; stats: Stats };
@@ -154,6 +155,7 @@ function Queue({ tab }: { tab: 'receipts' | 'orders' }) {
       {act.fix_requested_at && !act.fix_submitted_at
         ? <Notice icon="clock">Ждём новые данные от покупателя. Если он не ответит за 24 часа, заказ отменится сам с возвратом денег.</Notice>
         : (act.kind !== 'product' || (act.input_type && act.input_type !== 'none')) && <Button variant="secondary" icon={<Icon name="pencil" />} onClick={() => setFix(act)}>Данные неверные — попросить заново</Button>}
+      <ContactUser userId={String(act.user_id)} username={act.username} name={act.first_name} lang={act.lang} orderId={act.id} />
       {act.status === 'paid' && <Button variant="secondary" onClick={() => status(act.id, 'processing')}>Взял в работу</Button>}
       {act.kind === 'product' && <label className="field"><span className="t-caps">{act.delivery_mode === 'code' ? 'Код для покупателя (обязательно)' : 'Данные для покупателя (необязательно)'}</span>
         <textarea className="mini-input" style={{ height: 72, padding: 10 }} value={delivery} onChange={(e) => setDelivery(e.target.value)} /></label>}

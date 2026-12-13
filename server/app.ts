@@ -23,7 +23,7 @@ import {
 } from './store.ts';
 import {
   adminReply, adminTicket, adminTickets, allBanners, closeTicket, getApp, liveBanners, myTicket, saveApp, saveBanner, saveMedia,
-  searchUsers, setBlocked, setNote, supportPhoto, userMessage, getQuickReplies, saveQuickReplies, userProfile, type AppSettings,
+  searchUsers, setBlocked, setNote, supportPhoto, userMessage, adminMessageUser, getQuickReplies, saveQuickReplies, userProfile, type AppSettings,
   addReview, adminReviews, moderateReview, pendingReview, publicReviews, skipReview,
 } from './features.ts';
 
@@ -544,7 +544,7 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
                   (s.user_id IS NOT NULL AND s.user_id <> t.user_id) AS similar_other_user
                 FROM topups t JOIN users u ON u.id=t.user_id LEFT JOIN topups s ON s.id=t.receipt_similar WHERE t.status IN ('pending','approved','rejected')
                 ORDER BY (t.status='pending') DESC, COALESCE(t.submitted_at, t.created_at) DESC LIMIT 60`),
-      db.query(`SELECT o.id, o.kind, o.units, o.recipient, o.title, o.price, o.cost, o.profit, o.status, o.cancel_reason, o.delivery, o.created_at, o.user_id, u.username, u.first_name,
+      db.query(`SELECT o.id, o.kind, o.units, o.recipient, o.title, o.price, o.cost, o.profit, o.status, o.cancel_reason, o.delivery, o.created_at, o.user_id, u.username, u.first_name, u.lang,
                   c.icon, c.delivery AS delivery_mode, c.input_label, c.input_type,
                   (o.secret_box IS NOT NULL) AS has_secret, o.code_requested_at, o.code_submitted_at, (o.code_box IS NOT NULL) AS has_code, o.secret_wiped_at,
                   o.fix_requested_at, o.fix_submitted_at, o.fix_reason, o.fix_count
@@ -697,6 +697,12 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
   app.put('/api/admin/coins/settings', route(async (req, res) => { res.json(await saveCoinSettings(db, req.body ?? {})); }));
   app.post('/api/admin/coins/tasks', route(async (req, res) => { res.json({ id: await saveTask(db, null, req.body ?? {}) }); }));
   app.put('/api/admin/coins/tasks/:id', route(async (req, res) => { res.json({ id: await saveTask(db, intId(req), req.body ?? {}) }); }));
+  app.post('/api/admin/users/:id/message', route(async (req, res) => {
+    const orderId = Number.isSafeInteger(req.body?.orderId) && req.body.orderId > 0 ? req.body.orderId as number : undefined;
+    const r = await adminMessageUser(db, userIdParam(req), req.userId, String(req.body?.text ?? ''), orderId);
+    safe(notifier.supportReply(userIdParam(req), r.text));
+    res.json({ ticketId: r.ticketId });
+  }));
   app.post('/api/admin/users/:id/coins', route(async (req, res) => {
     res.json(await adjustCoins(db, userIdParam(req), req.userId, req.body?.amount, String(req.body?.note ?? ''), requestKey(req.body?.requestKey)));
   }));

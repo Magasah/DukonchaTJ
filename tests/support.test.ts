@@ -41,3 +41,20 @@ test('аватарка: бот не затирает фото из Mini App; ч�
   assert.equal((await stranger('/avatar/3201')).status, 404);
   assert.equal((await stranger('/avatar/abc')).status, 404);
 });
+
+test('админ пишет покупателю из профиля/заказа: сообщение в его чате и в боте; покупатель так не может', async () => {
+  const { ADMIN } = await import('./helpers.ts');
+  const admin = await h.login(ADMIN);
+  const user = await h.login('3301');
+  const other = await h.login('3302');
+  assert.equal((await other('/admin/users/3301/message', 'POST', { text: 'привет' })).status, 403);
+  assert.equal((await admin('/admin/users/3301/message', 'POST', { text: '   ' })).status, 400);
+  const r = await admin('/admin/users/3301/message', 'POST', { text: 'Пришлите, пожалуйста, правильный логин', orderId: 77 });
+  assert.equal(r.status, 200);
+  const chat = (await user('/support')).body;
+  assert.equal(chat.messages.at(-1).author, 'admin');
+  assert.equal(chat.messages.at(-1).text, 'Заказ №77: Пришлите, пожалуйста, правильный логин');
+  // второе сообщение — в тот же чат
+  const r2 = await admin('/admin/users/3301/message', 'POST', { text: 'Ещё вопрос' });
+  assert.equal(r2.body.ticketId, r.body.ticketId);
+});

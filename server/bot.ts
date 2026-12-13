@@ -105,6 +105,12 @@ export function createBot(db: Db, config: Config): BotHandle {
     if (o.status === 'paid') keyboard.text('🔵 Взял в работу', `op:${o.id}`).row();
     if (isLogin(o.input_type) && ['paid', 'processing'].includes(o.status) && !o.fix_waiting) keyboard.text(o.code_requested_at ? '🔑 Запросить код ещё раз' : '🔑 Запросить код', `rc:${o.id}`).row();
     if (['paid', 'processing'].includes(o.status) && (o.kind !== 'product' || (o.input_type && o.input_type !== 'none'))) keyboard.text(o.fix_waiting ? '⏳ Ждём новые данные…' : '✏️ Данные неверные', `rf:${o.id}`).row();
+    // Связаться с покупателем: личка в Telegram (если есть @username) или через Mini App — «Написать через бота» в заказе.
+    if (['paid', 'processing'].includes(o.status)) {
+      if (o.username) keyboard.url('💬 Написать покупателю', `https://t.me/${o.username}`);
+      else keyboard.webApp('💬 Написать через бота', `${config.publicUrl}/admin/user/${o.user_id}`);
+      keyboard.row();
+    }
     if (['paid', 'processing'].includes(o.status)) {
       if (o.delivery_mode !== 'code') keyboard.text('✅ Выполнен', `od:${o.id}`);
       keyboard.text('❌ Отменить', `oc:${o.id}`);
