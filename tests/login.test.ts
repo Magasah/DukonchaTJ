@@ -106,9 +106,51 @@ test('Premium 1 месяц через вход: телефон, без обла�
 
 test('через 48 часов данные входа стираются, даже если заказ забыли закрыть', async () => {
   const u = await buyer('8004');
-  const r = await u('/orders', 'POST', { kind: 'product', productId: await productOf('tiktok'), recipient: 'old@mail.com', secret: 'pw', requestKey: h.key() });
+  const r = await u('/orders', 'POST', { kind: 'product', productId: await productOf('tiktok'), recipient: 'old@mail.com', secret: 'oldpass77', requestKey: h.key() });
   await h.db.query("UPDATE orders SET created_at = now() - interval '49 hours' WHERE id=$1", [r.body.order.id]);
   const { wipeOldLogins } = await import('../server/store.ts');
   assert.ok(await wipeOldLogins(h.db) >= 1);
   assert.equal((await h.db.query('SELECT secret_box FROM orders WHERE id=$1', [r.body.order.id])).rows[0].secret_box, null);
+});
+
+test('шуточные данные не проходят; «данные неверные» → покупатель присылает заново; молчит 24 ч — отмена с возвратом', async () => {
+  assert.equal(cleanSecret('tiktok_login', '123'), null, 'короткий пароль');
+  assert.equal(cleanSecret('tiktok_login', 'aaaaaaaa'), null, 'один символ');
+  assert.equal(cleanInput('tiktok_login', 'zzzz'), null, 'логин из одного символа');
+  const u = await buyer('8101', 50000);
+  const productId = await productOf('tiktok');
+  assert.equal((await u('/orders', 'POST', { kind: 'product', productId, recipient: 'cool.user', secret: 'cool.user', requestKey: h.key() })).body.error, 'secret', 'пароль = логин');
+
+  const order = (await u('/orders', 'POST', { kind: 'product', productId, recipient: 'cool.user', secret: 'qwerty12', requestKey: h.key() })).body.order;
+  const admin = await h.login(ADMIN);
+  const stranger = await buyer('8102');
+  assert.equal((await stranger(`/admin/orders/${order.id}/request-fix`, 'POST', { reason: 'bad_password' })).status, 403);
+  assert.equal((await u(`/orders/${order.id}/fix`, 'POST', { recipient: 'cool.user', secret: 'newpass99' })).status, 404, 'без запроса оператора нельзя');
+  assert.equal((await admin(`/admin/orders/${order.id}/request-fix`, 'POST', { reason: 'bad_password' })).status, 200);
+  assert.ok(h.events.includes('fix-req:' + order.id));
+  const view = (await u(`/orders/${order.id}`)).body;
+  assert.equal(view.fix_needed, true);
+  assert.equal(view.fix_reason, 'bad_password');
+  assert.equal((await h.db.query('SELECT secret_box FROM orders WHERE id=$1', [order.id])).rows[0].secret_box, null, 'старый пароль стёрт');
+  assert.equal((await u('/me')).body.fixOrder, order.id);
+
+  assert.equal((await stranger(`/orders/${order.id}/fix`, 'POST', { recipient: 'x.user', secret: 'hacker123' })).status, 404, 'чужой заказ не исправить');
+  assert.equal((await u(`/orders/${order.id}/fix`, 'POST', { recipient: 'cool.user', secret: '12' })).body.error, 'secret');
+  assert.equal((await u(`/orders/${order.id}/fix`, 'POST', { recipient: 'real.user', secret: 'NewPass!2026' })).status, 200);
+  assert.ok(h.events.includes('fix-sent:' + order.id));
+  assert.equal((await u(`/orders/${order.id}/fix`, 'POST', { recipient: 'real.user', secret: 'Again!2026' })).status, 404, 'второй раз без нового запроса нельзя');
+  const secret = (await admin(`/admin/orders/${order.id}/secret`, 'POST', {})).body;
+  assert.deepEqual([secret.login, secret.password], ['real.user', 'NewPass!2026']);
+
+  // снова «неверно», и покупатель молчит больше суток
+  await admin(`/admin/orders/${order.id}/request-fix`, 'POST', { reason: 'no_account' });
+  await h.db.query("UPDATE orders SET fix_requested_at = now() - interval '25 hours' WHERE id=$1", [order.id]);
+  const before = (await u('/me')).body.balance;
+  const { cancelStaleFixes } = await import('../server/store.ts');
+  assert.deepEqual(await cancelStaleFixes(h.db), [order.id]);
+  assert.deepEqual(await cancelStaleFixes(h.db), [], 'второй раз ничего');
+  const after = (await u('/me')).body;
+  assert.equal(after.balance, before + order.price, 'деньги вернулись');
+  assert.equal(after.fixOrder, null);
+  assert.equal((await u(`/orders/${order.id}`)).body.status, 'cancelled');
 });

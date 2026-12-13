@@ -1,3 +1,4 @@
+import { fill } from '../i18n';
 import { tjs } from '../lib/format';
 import { Badge, Button, Group, Icon, Row, Screen, Tile, useApp } from '../ui';
 import { Banners } from '../ui/Banners';
@@ -21,6 +22,9 @@ export function Home({ decor }: { decor: boolean }) {
       <Button small href="#/wallet/topup" icon={<Icon name="plus" />}>{t.topUp}</Button>
     </div>
 
+    {me.fixOrder && <Group>
+      <Row href={'#/order/' + me.fixOrder} icon={<Tile icon="alert" tone="orange" />} title={fill(t.fixHome, { id: me.fixOrder })} sub={t.fixSend} />
+    </Group>}
     {(open || me.coinsEnabled) && <Group>
       {open && <Row href="#/wallet/topup" icon={<Tile icon={open.status === 'pending' ? 'clock' : 'receipt'} tone={open.status === 'pending' ? 'orange' : 'blue'} />}
         title={open.status === 'pending' ? t.pendingTitle : t.st_draft} sub={tjs(open.amount)} />}

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Db, Tx } from './db.ts';
 import { tx } from './db.ts';
 import { defaultPricing, quote, type Kind, type Pricing } from './pricing.ts';
-import { cleanInput, cleanSecret, lockProductForOrder, loginTypes } from './catalog.ts';
+import { cleanInput, cleanSecret, lockProductForOrder, loginTypes, type InputType } from './catalog.ts';
 import { open as openBox, seal } from './secretbox.ts';
 import { coinDiscount, onOrderCancelled, onOrderDone, spendOnOrder } from './coins.ts';
 
@@ -185,7 +185,10 @@ const orderFields = `id, kind, units, recipient, title, price, coins, status, ca
   (SELECT rating FROM reviews r WHERE r.order_id = orders.id) AS my_rating,
   (SELECT input_type FROM categories c WHERE c.id = orders.category_id) AS input_type,
   (code_requested_at IS NOT NULL AND code_submitted_at IS NULL AND status IN ('paid','processing') AND secret_wiped_at IS NULL) AS code_needed,
-  (code_submitted_at IS NOT NULL) AS code_sent`;
+  (code_submitted_at IS NOT NULL) AS code_sent,
+  (fix_requested_at IS NOT NULL AND fix_submitted_at IS NULL AND status IN ('paid','processing')) AS fix_needed, fix_reason,
+  CASE WHEN fix_requested_at IS NOT NULL AND fix_submitted_at IS NULL THEN fix_requested_at + interval '24 hours' END AS fix_deadline,
+  (fix_submitted_at IS NOT NULL AND fix_submitted_at >= COALESCE(fix_requested_at, fix_submitted_at)) AS fix_sent`;
 const titles: Record<Kind, (n: number) => string> = {
   stars: (n) => `${n.toLocaleString('ru-RU')} Telegram Stars`,
   premium: (n) => `Telegram Premium · ${n} мес.`,
@@ -243,7 +246,7 @@ async function createProductOrder(db: Db, userId: string, input: { recipient: un
     if (recipient === null) throw new AppError(400, 'recipient');
     // «Через вход»: пароль сразу шифруем, в открытом виде он нигде не хранится и не логируется.
     const secret = cleanSecret(category.input_type, input.secret);
-    if (secret === null) throw new AppError(400, 'secret');
+    if (secret === null || (secret && secret === recipient)) throw new AppError(400, 'secret');   // пароль = логин — явно ошибка
     const secretBox = loginTypes.includes(category.input_type) && secret ? seal(secret, 'order-secret') : null;
     if (input.expectedPrice !== undefined && input.expectedPrice !== price.price) throw new AppError(409, 'price', { price: price.price });
     const coins = await coinDiscount(client, userId, input.coins, price.price, price.profit);
@@ -281,7 +284,7 @@ export async function setOrderStatus(db: Db, orderId: number, adminId: string, s
       if (cat?.delivery === 'code') throw new AppError(400, 'delivery_required');
     }
     await client.query('UPDATE orders SET status=$2, cancel_reason=$3, handled_by=$4, delivery=$5, updated_at=now() WHERE id=$1',
-      [orderId, status, status === 'cancelled' ? reason.slice(0, 300) : order.cancel_reason, adminId, status === 'done' && delivery ? delivery.slice(0, 2000) : order.delivery]);
+      [orderId, status, status === 'cancelled' ? reason.slice(0, 300) : order.cancel_reason, adminId || null, status === 'done' && delivery ? delivery.slice(0, 2000) : order.delivery]);
     // Заказ закрыт — данные входа больше не нужны: стираем пароль и код.
     if (status === 'done' || status === 'cancelled') await wipeLogin(client, orderId);
     // Штучный товар возвращается на склад, если заказ отменили.
@@ -290,7 +293,7 @@ export async function setOrderStatus(db: Db, orderId: number, adminId: string, s
     if (status === 'cancelled') {
       // Возвращаем ровно то, что списали деньгами, и отдельно — списанные танга.
       await client.query("INSERT INTO ledger (user_id, amount, kind, order_id, created_by) VALUES ($1,$2,'refund',$3,$4)",
-        [order.user_id, order.price - order.coins, orderId, adminId]);
+        [order.user_id, order.price - order.coins, orderId, adminId || null]);
       await onOrderCancelled(client, { id: orderId, user_id: String(order.user_id), price: order.price, coins: order.coins });
     }
     if (status === 'done') rewards = await onOrderDone(client, { id: orderId, user_id: String(order.user_id), price: order.price, coins: order.coins });
@@ -337,7 +340,7 @@ async function wipeLogin(q: Db | Tx, orderId: number) {
 
 /** Стереть данные входа у всех заказов старше 48 часов — даже если заказ забыли закрыть. */
 export async function wipeOldLogins(db: Db) {
-  const { rowCount } = await db.query("UPDATE orders SET secret_box=NULL, code_box=NULL, secret_wiped_at=now() WHERE (secret_box IS NOT NULL OR code_box IS NOT NULL) AND created_at < now() - interval '48 hours'");
+  const { rowCount } = await db.query("UPDATE orders SET secret_box=NULL, code_box=NULL, secret_wiped_at=now() WHERE (secret_box IS NOT NULL OR code_box IS NOT NULL) AND GREATEST(created_at, COALESCE(fix_submitted_at, created_at)) < now() - interval '48 hours'");
   return rowCount ?? 0;
 }
 
@@ -377,4 +380,55 @@ export async function revealLogin(db: Db, orderId: number) {
     code: o.code_box ? openBox(o.code_box, 'order-code').toString('utf8') : '',
     wiped: !!o.secret_wiped_at && o.status !== 'paid' && o.status !== 'processing',
   };
+}
+
+/* ---------- исправление данных заказа ---------- */
+/** Причины, которые оператор выбирает кнопкой (коды; текст — на языке покупателя в i18n и botText). Своя причина — любой текст до 200 символов. */
+export const fixReasons = ['bad_login', 'bad_password', 'no_account', 'bad_id', 'bad_username', 'twofa'] as const;
+/** Тип поля получателя у заказа: у товаров — из категории, у Stars/Premium/Steam — свой. */
+async function orderInput(q: Db | Tx, orderId: number) {
+  const o = (await q.query(`SELECT o.*, c.input_type FROM orders o LEFT JOIN categories c ON c.id=o.category_id WHERE o.id=$1`, [orderId])).rows[0];
+  if (!o) throw new AppError(404, 'missing');
+  const type = (o.kind === 'product' ? o.input_type : o.kind === 'steam' ? 'steam_login' : 'tg_username') as InputType;
+  return { o, type };
+}
+
+/** Оператор: «данные неверные — пришлите заново». Пароль и код стираются сразу (они уже не нужны). */
+export async function requestOrderFix(db: Db, orderId: number, adminId: string, reason: unknown) {
+  const text = typeof reason === 'string' ? reason.trim().slice(0, 200) : '';
+  if (!text) throw new AppError(400, 'reason');
+  const { o, type } = await orderInput(db, orderId);
+  if (!['paid', 'processing'].includes(o.status)) throw new AppError(409, 'state');
+  if (type === 'none') throw new AppError(400, 'no_input');
+  if (o.fix_count >= 10) throw new AppError(409, 'fix_limit');
+  await db.query(`UPDATE orders SET fix_requested_at=now(), fix_requested_by=$2, fix_reason=$3, fix_submitted_at=NULL,
+    secret_box=NULL, code_box=NULL, code_requested_at=NULL, code_submitted_at=NULL, updated_at=now() WHERE id=$1`, [orderId, adminId, text]);
+  return { userId: String(o.user_id) };
+}
+
+/** Покупатель присылает исправленные данные. Только свой заказ и только когда их попросили. */
+export async function submitOrderFix(db: Db, userId: string, orderId: number, input: { recipient?: unknown; secret?: unknown }) {
+  const { o, type } = await orderInput(db, orderId);
+  if (String(o.user_id) !== userId || !o.fix_requested_at || o.fix_submitted_at || !['paid', 'processing'].includes(o.status)) throw new AppError(404, 'missing');
+  const recipient = cleanInput(type, input.recipient);
+  if (recipient === null || (type !== 'none' && !recipient)) throw new AppError(400, 'recipient');
+  const secret = cleanSecret(type, input.secret);
+  if (secret === null || (secret && secret === recipient)) throw new AppError(400, 'secret');
+  const { rowCount } = await db.query(
+    `UPDATE orders SET recipient=$3, secret_box=$4, secret_wiped_at=NULL, fix_submitted_at=now(), fix_count=fix_count+1, updated_at=now()
+     WHERE id=$1 AND user_id=$2 AND fix_requested_at IS NOT NULL AND fix_submitted_at IS NULL AND status IN ('paid','processing')`,
+    [orderId, userId, recipient, secret ? seal(secret, 'order-secret') : null]);
+  if (!rowCount) throw new AppError(404, 'missing');
+}
+
+/** Покупатель не прислал данные за 24 часа — отмена с возвратом денег (и танга). */
+export async function cancelStaleFixes(db: Db) {
+  const { rows } = await db.query(`SELECT id, fix_requested_by FROM orders WHERE fix_requested_at < now() - interval '24 hours'
+    AND fix_submitted_at IS NULL AND status IN ('paid','processing') LIMIT 50`);
+  const done: number[] = [];
+  for (const r of rows) {
+    const result = await setOrderStatus(db, r.id, String(r.fix_requested_by ?? ''), 'cancelled', 'Нет данных от покупателя');
+    if (result.changed) done.push(r.id);
+  }
+  return done;
 }

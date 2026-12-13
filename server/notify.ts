@@ -6,7 +6,9 @@ export type Notifier = {
   orderUpdated(orderId: number): Promise<void>;
   supportMessage(ticketId: number, text: string): Promise<void>;
   supportPhoto(ticketId: number, webp: Buffer): Promise<void>;
-  giveawayWon(userId: string, title: string, prize: string): Promise<void>;   // покупателю: выиграл розыгрыш   // админу: фото из чата приложения   // админу: новый вопрос
+  giveawayWon(userId: string, title: string, prize: string): Promise<void>;
+  fixRequested(orderId: number): Promise<void>;   // покупателю: пришлите данные заново
+  fixSubmitted(orderId: number): Promise<void>;   // админу: покупатель прислал исправленные данные   // покупателю: выиграл розыгрыш   // админу: фото из чата приложения   // админу: новый вопрос
   supportReply(userId: string, text: string): Promise<void>;        // пользователю: ответ оператора
   balanceAdjusted(userId: string, amount: number, note: string): Promise<void>;
   reviewCreated(reviewId: number): Promise<void>;
@@ -25,6 +27,8 @@ export const logNotifier: Notifier = {
   async supportMessage(id) { console.log('[notify] support message in ticket', id); },
   async supportPhoto(id) { console.log('[notify] support photo in ticket', id); },
   async giveawayWon(userId) { console.log('[notify] giveaway won by', userId); },
+  async fixRequested(id) { console.log('[notify] fix requested', id); },
+  async fixSubmitted(id) { console.log('[notify] fix submitted', id); },
   async supportReply(userId) { console.log('[notify] support reply to', userId); },
   async balanceAdjusted(userId, amount) { console.log('[notify] balance adjusted', userId, amount); },
   async reviewCreated(id) { console.log('[notify] review', id); },

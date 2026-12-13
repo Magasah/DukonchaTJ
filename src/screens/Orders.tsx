@@ -5,9 +5,11 @@ import { date, tjs } from '../lib/format';
 import { useQuery } from '../lib/hooks';
 import { haptic, openLink } from '../lib/telegram';
 import { api } from '../lib/api';
+import { RecipientInput, emptyRecipient, recipientPayload, recipientValid, type InputType, type Recipient } from './Catalog';
 import { Button, Card, CopyButton, Empty, ErrorState, Group, Icon, Notice, Row, Screen, Skeleton, Status, Tile, errorText, useApp } from '../ui';
 
-export type Order = { id: number; kind: 'stars' | 'premium' | 'steam' | 'product'; units: number; recipient: string; title: string; price: number; status: 'paid' | 'processing' | 'done' | 'cancelled'; cancel_reason: string; created_at: string; updated_at: string; icon?: string | null; delivery?: string; redeem_url?: string | null; product_id?: number | null; my_rating?: number | null; input_type?: string | null; code_needed?: boolean; code_sent?: boolean };
+export type Order = { id: number; kind: 'stars' | 'premium' | 'steam' | 'product'; units: number; recipient: string; title: string; price: number; status: 'paid' | 'processing' | 'done' | 'cancelled'; cancel_reason: string; created_at: string; updated_at: string; icon?: string | null; delivery?: string; redeem_url?: string | null; product_id?: number | null; my_rating?: number | null; input_type?: string | null; code_needed?: boolean; code_sent?: boolean;
+  fix_needed?: boolean; fix_reason?: string; fix_deadline?: string | null; fix_sent?: boolean };
 
 export const kindTile = (kind: Order['kind'], icon?: string | null) => kind === 'product' ? <img className="tile" src={icon || '/catalog/icons/telegram.webp'} alt="" style={{ objectFit: 'cover' }} /> : kind === 'stars' ? <Tile icon="star" tone="star" /> : kind === 'premium' ? <Tile icon="diamond" tone="premium" /> : <Tile img="/icons/steam.svg" tone="steam" />;
 
@@ -20,7 +22,7 @@ export function Orders() {
     {orders.data.length
       ? <Group>{orders.data.map((o) => <Row key={o.id} href={'#/order/' + o.id} icon={kindTile(o.kind, o.icon)}
           title={o.title} sub={<>{fill(t.orderNo, { id: o.id })} · {date(o.created_at, lang)}</>}
-          trailing={<span style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 }}><b className="num" style={{ fontWeight: 600 }}>{tjs(o.price)}</b><Status status={o.status} /></span>} />)}
+          trailing={<span style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 }}><b className="num" style={{ fontWeight: 600 }}>{tjs(o.price)}</b>{o.fix_needed ? <Status tone="warning" label={t.fixStatus} /> : <Status status={o.status} />}</span>} />)}
         </Group>
       : <Empty icon="bag" title={t.noOrders} text={t.noOrdersHint} action={<Button small href="#/">{t.toShop}</Button>} />}
   </Screen>;
@@ -47,8 +49,10 @@ export function OrderDetail({ id }: { id: number }) {
       {o.status !== 'cancelled' && <div style={{ display: 'flex', gap: 6 }}>{steps.map((s, i) =>
         <span key={s} style={{ flex: 1, height: 4, borderRadius: 2, background: i <= reached ? (o.status === 'done' ? 'var(--success)' : 'var(--accent)') : 'var(--fill)' }} />)}</div>}
     </Card>
+    {o.fix_needed && <FixData order={o} done={order.reload} />}
+    {o.fix_sent && !o.fix_needed && ['paid', 'processing'].includes(o.status) && !o.code_needed && <Notice icon="check">{t.fixSent}</Notice>}
     {o.code_needed && <LoginCode order={o} done={order.reload} />}
-    {!o.code_needed && (o.input_type === 'tg_login' || o.input_type === 'tiktok_login') && ['paid', 'processing'].includes(o.status) &&
+    {!o.code_needed && !o.fix_needed && (o.input_type === 'tg_login' || o.input_type === 'tiktok_login') && ['paid', 'processing'].includes(o.status) &&
       <Notice icon="shield">{o.code_sent ? t.codeSent : t.loginWaiting}</Notice>}
     {o.delivery && <Card tight>
       <span className="t-caps">{t.yourCode}</span>
@@ -66,6 +70,36 @@ export function OrderDetail({ id }: { id: number }) {
     <Button variant="secondary" icon={<Icon name="support" />} href="#/support">{t.writeSupport}</Button>
     {rate && <ReviewSheet order={o} onClose={(sent) => { setRate(false); if (sent) void order.reload(); }} />}
   </Screen>;
+}
+
+/** Тип поля получателя по заказу: у товаров — из категории, у Stars/Premium — @username, у Steam — логин. */
+const orderInputType = (o: Order): InputType => (o.kind === 'product' ? (o.input_type as InputType) || 'none' : o.kind === 'steam' ? 'steam_login' : 'tg_username');
+
+/** Оператор попросил исправить данные: покупатель вводит их здесь же (тем же полем, что при покупке). */
+function FixData({ order, done }: { order: Order; done(): void }) {
+  const { t, lang, toast } = useApp();
+  const type = orderInputType(order);
+  const [r, setR] = useState<Recipient>(emptyRecipient);
+  const [touched, setTouched] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const reason = (t as Record<string, string>)['fix_' + order.fix_reason] ?? order.fix_reason ?? '';
+  async function send() {
+    setTouched(true);
+    if (!recipientValid(type, r)) { haptic.error(); return; }
+    setBusy(true);
+    try { await api(`/orders/${order.id}/fix`, { body: recipientPayload(type, r) }); haptic.ok(); toast(t.fixSent); done(); }
+    catch (error) { haptic.error(); toast(errorText(t, error), 'error'); }
+    finally { setBusy(false); }
+  }
+  return <Card>
+    <div className="card-row" style={{ justifyContent: 'flex-start' }}>
+      <Tile icon="alert" tone="orange" size="lg" />
+      <div style={{ flex: 1 }}><div className="t-headline">{t.fixTitle}</div><div className="t-foot">{fill(t.fixText, { reason })}</div></div>
+    </div>
+    <RecipientInput type={type} touched={touched} value={r} onChange={setR} />
+    {order.fix_deadline && <span className="t-foot">{fill(t.fixDeadline, { time: date(order.fix_deadline, lang) })}</span>}
+    <Button busy={busy} onClick={send}>{t.fixSend}</Button>
+  </Card>;
 }
 
 /** Код входа (товары «через вход»): оператор запросил — покупатель вводит здесь, а не в переписке. */

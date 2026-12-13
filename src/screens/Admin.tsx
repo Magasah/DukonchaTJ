@@ -13,7 +13,7 @@ import { kindTile, type Order } from './Orders';
 type AdminTopup = { id: string; amount: number; fee: number; pay_amount: number; method_name: string; status: string; reason: string; submitted_at: string; created_at: string; user_id: string; username: string; first_name: string;
   receipt_similar?: string | null; receipt_distance?: number | null; similar_status?: string; similar_other_user?: boolean };
 type AdminOrder = Order & { cost: number; profit: number; user_id: string; username: string; first_name: string; delivery_mode?: string | null; input_label?: string | null; input_type?: string | null;
-  has_secret?: boolean; code_requested_at?: string | null; code_submitted_at?: string | null; has_code?: boolean; secret_wiped_at?: string | null };
+  has_secret?: boolean; fix_requested_at?: string | null; fix_submitted_at?: string | null; fix_reason?: string; fix_count?: number; code_requested_at?: string | null; code_submitted_at?: string | null; has_code?: boolean; secret_wiped_at?: string | null };
 export type Stats = { users: number; users_day: number; revenue: number; profit: number; balances: number; revenue_day: number; pending_topups: number; open_orders: number; unread_chats: number };
 type Overview = { topups: AdminTopup[]; orders: AdminOrder[]; stats: Stats };
 
@@ -89,6 +89,7 @@ function Queue({ tab }: { tab: 'receipts' | 'orders' }) {
   const [photo, setPhoto] = useState('');
   const [reject, setReject] = useState<AdminTopup | null>(null);
   const [act, setAct] = useState<AdminOrder | null>(null);
+  const [fix, setFix] = useState<AdminOrder | null>(null);
   const [delivery, setDelivery] = useState('');
   if (data.error && !data.data) return <ErrorState error={data.error} retry={data.reload} />;
   if (!data.data) return <Skeleton height={300} />;
@@ -128,7 +129,9 @@ function Queue({ tab }: { tab: 'receipts' | 'orders' }) {
     {tab === 'orders' && (orders.length ? <Group header={t.orders}>{orders.map((o) =>
       <div key={o.id}><Row icon={kindTile(o.kind, o.icon)} onClick={['paid', 'processing'].includes(o.status) ? () => setAct(o) : undefined}
         title={<>№{o.id} · {o.title}</>}
-        sub={<>{recipientText(o)} · {who(o)}<br />{tjs(o.price)} · прибыль {tjs(o.profit)} · {date(o.created_at, lang)}</>}
+        sub={<>{recipientText(o)} · {who(o)}<br />{tjs(o.price)} · прибыль {tjs(o.profit)} · {date(o.created_at, lang)}
+          {o.fix_requested_at && !o.fix_submitted_at && ['paid', 'processing'].includes(o.status) && <><br /><span style={{ color: 'var(--warning)' }}>⏳ ждём новые данные</span></>}
+          {o.fix_submitted_at && ['paid', 'processing'].includes(o.status) && <><br /><span style={{ color: 'var(--success)' }}>✏️ данные исправлены</span></>}</>}
         trailing={<Status status={o.status} />} />
         {['paid', 'processing'].includes(o.status) && <div className="row-actions">
           {o.status === 'paid' && <Button small variant="secondary" onClick={() => status(o.id, 'processing')}>В работу</Button>}
@@ -147,15 +150,43 @@ function Queue({ tab }: { tab: 'receipts' | 'orders' }) {
         <div className="card-row"><span className="t-sub">Закупка</span><span className="num">{tjs(act.cost)}</span></div>
         <div className="card-row"><span className="t-sub">Прибыль</span><span className="num" style={{ color: 'var(--success)' }}>{tjs(act.profit)}</span></div>
       </Card>
-      {(act.input_type === 'tg_login' || act.input_type === 'tiktok_login') && <LoginPanel order={act} />}
+      {(act.input_type === 'tg_login' || act.input_type === 'tiktok_login') && !(act.fix_requested_at && !act.fix_submitted_at) && <LoginPanel order={act} />}
+      {act.fix_requested_at && !act.fix_submitted_at
+        ? <Notice icon="clock">Ждём новые данные от покупателя. Если он не ответит за 24 часа, заказ отменится сам с возвратом денег.</Notice>
+        : (act.kind !== 'product' || (act.input_type && act.input_type !== 'none')) && <Button variant="secondary" icon={<Icon name="pencil" />} onClick={() => setFix(act)}>Данные неверные — попросить заново</Button>}
       {act.status === 'paid' && <Button variant="secondary" onClick={() => status(act.id, 'processing')}>Взял в работу</Button>}
       {act.kind === 'product' && <label className="field"><span className="t-caps">{act.delivery_mode === 'code' ? 'Код для покупателя (обязательно)' : 'Данные для покупателя (необязательно)'}</span>
         <textarea className="mini-input" style={{ height: 72, padding: 10 }} value={delivery} onChange={(e) => setDelivery(e.target.value)} /></label>}
       <Button variant="success" disabled={act.delivery_mode === 'code' && !delivery.trim()} onClick={() => status(act.id, 'done')}>Выполнен</Button>
       <Group header="Отменить и вернуть деньги">{cancelReasons.map((r) => <Row key={r} title={r} tone="danger" onClick={() => status(act.id, 'cancelled', r)} />)}</Group>
     </Sheet>}
+    {fix && <FixRequestSheet order={fix} onClose={() => setFix(null)} done={() => { setFix(null); setAct(null); data.reload(); }} />}
     {photo && <div className="photo-view" onClick={() => { URL.revokeObjectURL(photo); setPhoto(''); }}><img src={photo} alt="" /></div>}
   </>;
+}
+
+/* ---------- «данные неверные» ---------- */
+const fixLabels: Record<string, string> = {
+  bad_password: 'Неверный пароль', bad_login: 'Неверный логин', no_account: 'Аккаунт не найден', twofa: 'Включена двухэтапная проверка',
+  bad_id: 'Неверный ID', bad_username: 'Неверный никнейм', bad_data: 'Данные указаны неверно',
+};
+function FixRequestSheet({ order, onClose, done }: { order: AdminOrder; onClose(): void; done(): void }) {
+  const { t, toast } = useApp();
+  const [custom, setCustom] = useState('');
+  const login = order.input_type === 'tg_login' || order.input_type === 'tiktok_login';
+  const list = login ? ['bad_password', 'bad_login', 'no_account', 'twofa'] : ['bad_id', 'bad_username', 'no_account', 'bad_data'];
+  async function send(reason: string) {
+    try { await api(`/admin/orders/${order.id}/request-fix`, { body: { reason } }); toast('Покупателю отправлена просьба прислать данные заново'); done(); }
+    catch (error) { toast(errorText(t, error), 'error'); }
+  }
+  return <Sheet title={`Заказ №${order.id}: что не так?`} onClose={onClose}>
+    <span className="t-sub">Покупатель получит сообщение в боте и форму в заказе. Пароль и код из заказа сотрутся сразу. Нет ответа 24 часа — заказ отменится с возвратом денег.</span>
+    <Group>{list.map((r) => <Row key={r} title={fixLabels[r]} onClick={() => send(r)} />)}</Group>
+    <Card tight>
+      <Field label="Своя причина (увидит покупатель)" value={custom} onChange={setCustom} placeholder="Например: аккаунт заблокирован" />
+      <Button small disabled={!custom.trim()} onClick={() => send(custom.trim())}>Отправить</Button>
+    </Card>
+  </Sheet>;
 }
 
 /* ---------- вход в аккаунт покупателя ---------- */

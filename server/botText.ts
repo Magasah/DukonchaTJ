@@ -43,6 +43,7 @@ const ru = {
   coinsBack: '\n🪙 {coins} танга тоже вернулись.',
   referralReward: '🎉 Ваш друг сделал первую покупку — вам <b>+{coins} танга</b>!\nПриглашайте ещё: ссылка в разделе «Танга».',
   leaderWon: '🏆 Вы заняли <b>{place} место</b> в таблице приглашений за {month}! На баланс — <b>+{coins} танга</b>.',
+  fixRequest: '⚠️ <b>Заказ №{id}</b> · {title}\nОператор не смог выполнить заказ: <b>{reason}</b>.\n\nОткройте заказ и введите правильные данные. Если не ответить за 24 часа, заказ отменится, а деньги вернутся на баланс.',
   giveawayWon: '🏆 <b>Вы выиграли в розыгрыше «{title}»!</b>\nПриз: <b>{prize}</b>\n\nОператор свяжется с вами, если для вручения нужны данные.',
   supportReply: '💬 <b>Ответ поддержки</b>\n\n{text}',
   credited: '🎁 Начислено <b>{amount}</b>\n{note}\nБаланс: <b>{balance}</b>',
@@ -88,6 +89,7 @@ const tj: Dict = {
   coinsBack: '\n🪙 {coins} танга низ баргашт.',
   referralReward: '🎉 Дӯсти шумо аввалин харидро кард — ба шумо <b>+{coins} танга</b>!\nБоз даъват кунед: истинод дар бахши «Танга».',
   leaderWon: '🏆 Шумо дар ҷадвали даъватҳо барои {month} ҷои <b>{place}</b>-ро гирифтед! Ба бақия — <b>+{coins} танга</b>.',
+  fixRequest: '⚠️ <b>Фармоиши №{id}</b> · {title}\nОператор фармоишро иҷро карда натавонист: <b>{reason}</b>.\n\nФармоишро кушоед ва маълумоти дурустро ворид кунед. Агар дар 24 соат ҷавоб надиҳед, фармоиш бекор шуда, пул ба бақия бармегардад.',
   giveawayWon: '🏆 <b>Шумо дар қуръакашии «{title}» ғолиб шудед!</b>\nҶоиза: <b>{prize}</b>\n\nАгар барои супоридан маълумот лозим бошад, оператор бо шумо тамос мегирад.',
   supportReply: '💬 <b>Ҷавоби дастгирӣ</b>\n\n{text}',
   credited: '🎁 Ворид шуд <b>{amount}</b>\n{note}\nБақия: <b>{balance}</b>',
@@ -132,6 +134,7 @@ const en: Dict = {
   coinsBack: '\n🪙 {coins} tanga returned too.',
   referralReward: '🎉 Your friend made their first purchase — you get <b>+{coins} tanga</b>!\nInvite more: the link is in the Tanga section.',
   leaderWon: '🏆 You took <b>place {place}</b> in the invites leaderboard for {month}! <b>+{coins} tanga</b> added.',
+  fixRequest: '⚠️ <b>Order #{id}</b> · {title}\nThe operator could not complete the order: <b>{reason}</b>.\n\nOpen the order and enter the correct details. If there is no reply within 24 hours, the order is cancelled and the money returns to your balance.',
   giveawayWon: '🏆 <b>You won the giveaway “{title}”!</b>\nPrize: <b>{prize}</b>\n\nAn operator will contact you if any details are needed.',
   supportReply: '💬 <b>Support reply</b>\n\n{text}',
   credited: '🎁 Credited <b>{amount}</b>\n{note}\nBalance: <b>{balance}</b>',
@@ -155,5 +158,14 @@ const reasons: Record<string, Record<BotLang, string>> = {
   'Временно нет в наличии': { ru: 'Временно нет в наличии', tj: 'Муваққатан мавҷуд нест', en: 'Temporarily out of stock' },
   'Неверный получатель': { ru: 'Неверный получатель', tj: 'Гиранда нодуруст', en: 'Wrong recipient' },
   'Отменено продавцом': { ru: 'Отменено продавцом', tj: 'Аз ҷониби фурӯшанда бекор шуд', en: 'Cancelled by the seller' },
+  'Нет данных от покупателя': { ru: 'вы не прислали правильные данные за 24 часа', tj: 'шумо дар 24 соат маълумоти дуруст нафиристодед', en: 'correct details were not sent within 24 hours' },
+  // причины «пришлите данные заново»
+  bad_data: { ru: 'данные указаны неверно', tj: 'маълумот нодуруст аст', en: 'the details are incorrect' },
+  bad_login: { ru: 'неверный логин', tj: 'логин нодуруст', en: 'wrong login' },
+  bad_password: { ru: 'неверный пароль', tj: 'пароль нодуруст', en: 'wrong password' },
+  no_account: { ru: 'аккаунт не найден', tj: 'аккаунт ёфт нашуд', en: 'account not found' },
+  bad_id: { ru: 'неверный ID', tj: 'ID нодуруст', en: 'wrong ID' },
+  bad_username: { ru: 'неверный никнейм', tj: 'никнейм нодуруст', en: 'wrong username' },
+  twofa: { ru: 'включена двухэтапная проверка — отключите её или пришлите данные заново', tj: 'тасдиқи дуқадама фаъол аст — онро хомӯш кунед ё маълумотро аз нав фиристед', en: 'two-step verification is on — turn it off or send the details again' },
 };
 export const reasonText = (lang: BotLang, reason: string) => reasons[reason]?.[lang] ?? reason;

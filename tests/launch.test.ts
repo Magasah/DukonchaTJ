@@ -51,7 +51,7 @@ test('черновик пополнения закрывается через 12
   assert.equal((await u(`/topups/${t.id}/receipt`, 'POST', await uniqueReceipt(), 'image/png')).status, 200);
 
   const calls: string[] = [];
-  const alerts = { remindTopup: async (id: string, m: number) => { calls.push(`t:${id === t.id}:${m}`); }, remindOrder: async () => {}, dailyReport: async () => {}, backup: async () => {}, leaderPrizes: async () => {} };
+  const alerts = { remindTopup: async (id: string, m: number) => { calls.push(`t:${id === t.id}:${m}`); }, remindOrder: async () => {}, dailyReport: async () => {}, backup: async () => {}, leaderPrizes: async () => {}, ordersCancelled: async () => {} };
   await remind(h.db, alerts);
   assert.deepEqual(calls, [], 'свежий чек — не напоминаем');
   await h.db.query("UPDATE topups SET submitted_at = now() - interval '20 minutes' WHERE id=$1", [t.id]);

@@ -34,7 +34,9 @@ export function cleanInput(type: InputType, raw: unknown): string | null {
     const t = raw.trim();
     if (/^[^\s@]{1,64}@[^\s@]{1,190}\.[a-z]{2,}$/i.test(t)) return t.toLowerCase();
     if (/^\+?[\d\s()-]{8,20}$/.test(t)) { const d = t.replace(/[\s()-]/g, ''); return /^\+?\d{8,15}$/.test(d) ? '+' + d.replace(/^\+/, '') : null; }
-    return /^@?[A-Za-z0-9_.]{2,24}$/.test(t) ? t.replace(/^@/, '') : null;
+    // username TikTok: 2–24 символа, не из одного повторяющегося символа («aaaa», «1111» — явно не логин)
+    const u = t.replace(/^@/, '');
+    return /^[A-Za-z0-9_.]{2,24}$/.test(u) && !/^(.)\1+$/.test(u) ? u : null;
   }
   return null;
 }
@@ -44,7 +46,8 @@ export function cleanSecret(type: InputType, raw: unknown): string | null {
   if (!loginTypes.includes(type)) return '';
   const v = typeof raw === 'string' ? raw : '';
   if (v.length > 128 || /[\u0000-\u001f]/.test(v)) return null;
-  if (type === 'tiktok_login') return v.length >= 1 ? v : null;
+  // TikTok требует пароль от 8 символов; берём от 6, чтобы не отсечь старые аккаунты. Один повторяющийся символ — точно не пароль.
+  if (type === 'tiktok_login') return v.length >= 6 && !/^(.)\1+$/.test(v) ? v : null;
   return v;   // tg_login: пусто — облачного пароля нет
 }
 

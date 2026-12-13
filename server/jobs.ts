@@ -10,13 +10,14 @@ import { expireCoins, monthStart, payLeaderPrizes } from './coins.ts';
 import { createBackup } from './backup.ts';
 import type { Db } from './db.ts';
 import { tjs } from './money.ts';
-import { wipeOldLogins } from './store.ts';
+import { cancelStaleFixes, wipeOldLogins } from './store.ts';
 
 export type AdminAlerts = {
   remindTopup(topupId: string, minutes: number): Promise<void>;
   remindOrder(orderId: number, minutes: number): Promise<void>;
   dailyReport(text: string): Promise<void>;
   backup(file: Buffer, name: string, caption: string): Promise<void>;
+  ordersCancelled(ids: number[]): Promise<void>;
   leaderPrizes(winners: { user_id: string; place: number; coins: number; name: string }[], month: string): Promise<void>;
 };
 
@@ -76,6 +77,11 @@ export function startJobs(db: Db, alerts: AdminAlerts | null, log: (m: string) =
   const run = async (name: string, work: () => Promise<unknown>) => { try { await work(); } catch (e) { log(`job ${name}: ${(e as Error).message}`); } };
   const tick = async () => {
     await run('drafts', () => expireDrafts(db));
+    await run('stale-fixes', async () => {   // покупатель не прислал данные за 24 ч — отмена с возвратом
+      const ids = await cancelStaleFixes(db);
+      if (ids.length && alerts) await alerts.ordersCancelled(ids);
+      return ids.length;
+    });
     await run('wipe-logins', () => wipeOldLogins(db));   // данные входа живут не дольше 48 часов
     if (new Date().getMinutes() === 7) await run('coins-expire', () => expireCoins(db));   // раз в час: сгорание танга после долгой неактивности
     if (!alerts) return;

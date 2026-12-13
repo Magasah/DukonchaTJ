@@ -29,6 +29,8 @@ export async function setup(env: Record<string, string> = {}, members: Set<strin
     async supportMessage(id) { events.push('support:' + id); },
     async supportPhoto(id) { events.push('support-photo:' + id); },
     async giveawayWon(userId) { events.push('won:' + userId); },
+    async fixRequested(id) { events.push('fix-req:' + id); },
+    async fixSubmitted(id) { events.push('fix-sent:' + id); },
     async supportReply(userId) { events.push('reply:' + userId); },
     async balanceAdjusted(userId, amount) { events.push(`adjust:${userId}:${amount}`); },
     async reviewCreated(id) { events.push('review:' + id); },

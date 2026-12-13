@@ -12,7 +12,7 @@ export type AppConfig = { season: Season; effects: boolean; maintenance: boolean
   contacts?: { email: string; telegram: string; channel: string; instagram: string; tiktok: string }; requiredChannel?: string; seller?: { name: string; inn: string; city: string } };
 export type Me = {
   user: { id: string; username: string; first_name: string; last_name: string; photo_url: string; lang: Lang; lang_chosen?: boolean; blocked: boolean; block_reason: string };
-  balance: number; coins: number; coinsEnabled: boolean; isAdmin: boolean; support: string; supportUnread: number; app: AppConfig; botUsername?: string;
+  balance: number; coins: number; coinsEnabled: boolean; fixOrder?: number | null; isAdmin: boolean; support: string; supportUnread: number; app: AppConfig; botUsername?: string;
   subscription: { channel: string; ok: boolean };
   needsTerms?: boolean; termsVersion?: number; pendingReview?: { id: number; title: string; kind: string; icon: string | null } | null;
   openTopup: { id: string; status: 'draft' | 'pending'; amount: number } | null;
@@ -29,7 +29,7 @@ export function errorText(t: Dict, error: unknown): string {
     method_paused: t.methodPaused, maintenance: t.maintenanceTitle, blocked: t.blockedTitle, terms: t.termsTitle,
     heic: t.errHeic, pdf: t.errPdf, receipt_duplicate: t.errDuplicate, otp: t.errOtp, otp_rate: t.errOtpRate, conflict: t.errDuplicate,
     missing: t.errMissing, forbidden: t.errForbidden, busy: t.errBusy,
-    coins: t.errCoins, not_member: t.errNotMember, max_tickets: t.errMaxTickets, ended: t.errEnded, duplicate: t.errAlready } as Record<string, string>)[code] ?? t.errServer;
+    coins: t.errCoins, not_member: t.errNotMember, max_tickets: t.errMaxTickets, ended: t.errEnded, duplicate: t.errAlready, secret: t.errSecret, fix_limit: t.errFixLimit } as Record<string, string>)[code] ?? t.errServer;
 }
 
 /* ---------- экран ---------- */

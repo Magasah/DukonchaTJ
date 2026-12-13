@@ -25,17 +25,26 @@ const inputOk: Record<InputType, (v: string) => boolean> = {
   steam_login: (v) => /^[A-Za-z0-9_.-]{2,64}$/.test(v.trim()),
   install_id: (v) => /^[0-9a-fA-F]{32}$/.test(v.trim()),
   tg_login: (v) => /^\+?\d{8,15}$/.test(v.replace(/[\s()-]/g, '')),
-  tiktok_login: (v) => /^[^\s@]{1,64}@[^\s@]{1,190}\.[a-z]{2,}$/i.test(v.trim()) || /^\+?\d{8,15}$/.test(v.replace(/[\s()-]/g, '')) || /^@?[A-Za-z0-9_.]{2,24}$/.test(v.trim()),
+  tiktok_login: (v) => /^[^\s@]{1,64}@[^\s@]{1,190}\.[a-z]{2,}$/i.test(v.trim()) || /^\+?\d{8,15}$/.test(v.replace(/[\s()-]/g, ''))
+    || (/^@?[A-Za-z0-9_.]{2,24}$/.test(v.trim()) && !/^(.)\1+$/.test(v.trim().replace(/^@/, ''))),
 };
 const clean = (type: InputType, v: string) => type === 'none' ? '' : type === 'tg_login' ? '+' + v.replace(/[\s()+-]/g, '') : type === 'tiktok_login' ? v.trim().replace(/^@/, '') : v.trim().replace(/^@/, '');
 
 /** Что вводит покупатель: получатель, а для товаров «через вход» — ещё пароль и согласие. */
 export type Recipient = { value: string; secret: string; consent: boolean };
 export const emptyRecipient: Recipient = { value: '', secret: '', consent: false };
+/** Пароль TikTok: от 6 символов, не один повторяющийся символ и не совпадает с логином (так же проверяет сервер). */
+export function passwordProblem(type: InputType, r: Recipient): 'required' | 'short' | 'same' | null {
+  if (type !== 'tiktok_login') return null;
+  if (!r.secret) return 'required';
+  if (r.secret.length < 6 || /^(.)\1+$/.test(r.secret)) return 'short';
+  if (r.secret === clean(type, r.value)) return 'same';
+  return null;
+}
 export function recipientValid(type: InputType, r: Recipient) {
   if (!inputOk[type](r.value)) return false;
   if (isLogin(type) && !r.consent) return false;
-  if (type === 'tiktok_login' && !r.secret) return false;
+  if (passwordProblem(type, r)) return false;
   return r.secret.length <= 128;
 }
 /** Тело заказа и строка «Получатель» для окна подтверждения. */
@@ -67,12 +76,12 @@ export function RecipientInput({ type, label, hint, value, onChange, touched, as
       <label className="field">
         <span className="field-label"><span className="t-caps">{type === 'tg_login' ? t.tgCloudPassword : t.tiktokPassword}</span>
           <button type="button" className="link-btn" onClick={() => setShow(!show)}>{show ? t.hide : t.show}</button></span>
-        <span className={'field-box' + (touched && type === 'tiktok_login' && !value.secret ? ' invalid' : '')}>
+        <span className={'field-box' + (touched && passwordProblem(type, value) ? ' invalid' : '')}>
           <span className="prefix"><Icon name="shield" /></span>
           <input type={show ? 'text' : 'password'} value={value.secret} onChange={(e) => set({ secret: e.target.value })} maxLength={128}
             autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false} placeholder={type === 'tg_login' ? t.tgCloudPasswordPh : ''} />
         </span>
-        {touched && type === 'tiktok_login' && !value.secret ? <span className="field-error">{t.passwordRequired}</span>
+        {touched && passwordProblem(type, value) ? <span className="field-error">{{ required: t.passwordRequired, short: t.passwordShort, same: t.passwordSame }[passwordProblem(type, value)!]}</span>
           : <span className="field-hint t-foot">{type === 'tg_login' ? t.tgCloudPasswordHint : t.tiktokPasswordHint}</span>}
       </label>
       <div className="login-note"><Icon name="shield" /><span className="t-foot">{t.loginNote}</span></div>

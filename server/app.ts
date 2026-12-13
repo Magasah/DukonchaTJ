@@ -18,7 +18,7 @@ import { audienceSize, createBroadcast, listBroadcasts, stopBroadcast, validate 
 import { safe, type Notifier } from './notify.ts';
 import { catalog, quote, validatePricing, type Kind } from './pricing.ts';
 import {
-  AppError, adjustBalance, requestLoginCode, revealLogin, submitLoginCode, appLink, attachReceipt, balance, cancelDraft, createOrder, createTopup, getPricing, history, methods,
+  AppError, adjustBalance, requestLoginCode, requestOrderFix, submitOrderFix, revealLogin, submitLoginCode, appLink, attachReceipt, balance, cancelDraft, createOrder, createTopup, getPricing, history, methods,
   openTopup, orderFields, reviewTopup, savePricing, setOrderStatus, upsertUser, userOrders, userTopups,
 } from './store.ts';
 import {
@@ -245,13 +245,14 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
   app.get('/api/me', route(async (req, res) => {
     const user = (await db.query('SELECT id, username, first_name, last_name, photo_url, lang, lang_chosen, blocked, block_reason, terms_version FROM users WHERE id=$1', [req.userId])).rows[0];
     if (!user) throw new AppError(401, 'auth');
-    const [bal, open, pricing, s, unread, review, coins, coinRules] = await Promise.all([
+    const [bal, open, pricing, s, unread, review, coins, coinRules, fix] = await Promise.all([
       balance(db, req.userId), openTopup(db, req.userId), getPricing(db), appSettings(),
       db.query("SELECT COALESCE(SUM(unread_user),0)::int AS n FROM support_tickets WHERE user_id=$1", [req.userId]), pendingReview(db, req.userId),
-      coinBalance(db, req.userId), getCoinSettings(db)]);
+      coinBalance(db, req.userId), getCoinSettings(db),
+      db.query("SELECT id FROM orders WHERE user_id=$1 AND fix_requested_at IS NOT NULL AND fix_submitted_at IS NULL AND status IN ('paid','processing') ORDER BY id LIMIT 1", [req.userId])]);
     const channel = membership && !req.isAdmin ? s.requiredChannel : '';
     const subscription = { channel, ok: channel ? await membership!.check(req.userId, channel) : true };
-    res.json({ user, balance: bal, coins, coinsEnabled: coinRules.enabled, isAdmin: req.isAdmin, openTopup: open, support: pricing.support, supportUnread: unread.rows[0].n, botUsername: botUsername(),
+    res.json({ user, balance: bal, coins, coinsEnabled: coinRules.enabled, fixOrder: fix.rows[0]?.id ?? null, isAdmin: req.isAdmin, openTopup: open, support: pricing.support, supportUnread: unread.rows[0].n, botUsername: botUsername(),
       pendingReview: review, subscription, termsVersion: TERMS_VERSION, needsTerms: !req.isAdmin && user.terms_version < TERMS_VERSION,
       app: { season: s.season, effects: s.effects, maintenance: s.maintenance, maintenanceText: s.maintenanceText, supportGreeting: s.supportGreeting, contacts: s.contacts, requiredChannel: s.requiredChannel, seller: s.seller } });
   }));
@@ -325,6 +326,13 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
     const id = intId(req);
     const code = await submitLoginCode(db, req.userId, id, req.body?.code);
     safe(notifier.codeSubmitted(id, code));
+    res.json({ ok: true });
+  }));
+  app.post('/api/orders/:id/fix', route(async (req, res) => {
+    codeTries.hit(req.userId);
+    const id = intId(req);
+    await submitOrderFix(db, req.userId, id, { recipient: req.body?.recipient, secret: req.body?.secret });
+    safe(notifier.fixSubmitted(id));
     res.json({ ok: true });
   }));
   app.post('/api/orders/:id/review/skip', route(async (req, res) => { await skipReview(db, req.userId, intId(req)); res.json({ ok: true }); }));
@@ -538,7 +546,8 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
                 ORDER BY (t.status='pending') DESC, COALESCE(t.submitted_at, t.created_at) DESC LIMIT 60`),
       db.query(`SELECT o.id, o.kind, o.units, o.recipient, o.title, o.price, o.cost, o.profit, o.status, o.cancel_reason, o.delivery, o.created_at, o.user_id, u.username, u.first_name,
                   c.icon, c.delivery AS delivery_mode, c.input_label, c.input_type,
-                  (o.secret_box IS NOT NULL) AS has_secret, o.code_requested_at, o.code_submitted_at, (o.code_box IS NOT NULL) AS has_code, o.secret_wiped_at
+                  (o.secret_box IS NOT NULL) AS has_secret, o.code_requested_at, o.code_submitted_at, (o.code_box IS NOT NULL) AS has_code, o.secret_wiped_at,
+                  o.fix_requested_at, o.fix_submitted_at, o.fix_reason, o.fix_count
                 FROM orders o JOIN users u ON u.id=o.user_id LEFT JOIN categories c ON c.id=o.category_id ORDER BY (o.status IN ('paid','processing')) DESC, o.id DESC LIMIT 80`),
       db.query(`SELECT
                   (SELECT COUNT(*)::int FROM users) AS users,
@@ -570,6 +579,13 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
     res.json(result);
   }));
 
+  // «Данные неверные»: покупатель получает просьбу прислать заново (в боте и в заказе). 24 часа без ответа — отмена с возвратом.
+  app.post('/api/admin/orders/:id/request-fix', route(async (req, res) => {
+    const id = intId(req);
+    await requestOrderFix(db, id, req.userId, req.body?.reason);
+    safe(notifier.fixRequested(id));
+    res.json({ ok: true });
+  }));
   app.post('/api/admin/orders/:id/request-code', route(async (req, res) => {
     const id = intId(req);
     await requestLoginCode(db, id);

@@ -5,7 +5,7 @@ import type { Config } from './config.ts';
 import type { Db } from './db.ts';
 import { esc, tjs } from './money.ts';
 import { safe, type Notifier } from './notify.ts';
-import { balance, requestLoginCode, reviewTopup, setOrderStatus, AppError } from './store.ts';
+import { balance, requestLoginCode, requestOrderFix, reviewTopup, setOrderStatus, AppError } from './store.ts';
 import { adminReply, userMessage } from './features.ts';
 import { setReferrer } from './coins.ts';
 import { sendBackup } from './jobs.ts';
@@ -77,7 +77,8 @@ export function createBot(db: Db, config: Config): BotHandle {
 
   const isLogin = (t: string | null) => t === 'tg_login' || t === 'tiktok_login';
   async function orderCard(id: number) {
-    const o = (await db.query(`SELECT o.*, u.first_name, u.username, c.input_label, c.input_type, c.delivery AS delivery_mode
+    const o = (await db.query(`SELECT o.*, u.first_name, u.username, c.input_label, c.input_type, c.delivery AS delivery_mode,
+      (o.fix_requested_at IS NOT NULL AND o.fix_submitted_at IS NULL) AS fix_waiting
       FROM orders o JOIN users u ON u.id=o.user_id LEFT JOIN categories c ON c.id=o.category_id WHERE o.id=$1`, [id])).rows[0];
     if (!o) return null;
     const recipient = o.kind === 'steam' ? `Логин Steam: <code>${esc(o.recipient)}</code>`
@@ -95,12 +96,15 @@ export function createBot(db: Db, config: Config): BotHandle {
       `Оплачено: <b>${tjs(o.price)}</b> · закупка ${tjs(o.cost)} · прибыль ${tjs(o.profit)}`,
       `Покупатель: ${who(o)}`,
       o.cancel_reason ? `Причина: ${esc(o.cancel_reason)}` : '',
+      o.fix_waiting ? `✏️ <b>Ждём новые данные</b> от покупателя (${esc(reasonText('ru', o.fix_reason))}) — отмена через 24 ч без ответа` : '',
+      !o.fix_waiting && o.fix_count > 0 ? `✏️ Данные исправлены покупателем (${o.fix_count}×)` : '',
       o.delivery ? `Выдано: <tg-spoiler>${esc(o.delivery)}</tg-spoiler>` : '',
       o.delivery_mode === 'code' && ['paid', 'processing'].includes(o.status) ? '\n<i>Чтобы выдать код, ответьте на это сообщение текстом кода.</i>' : '',
     ].filter(Boolean).join('\n');
     const keyboard = new InlineKeyboard();
     if (o.status === 'paid') keyboard.text('🔵 Взял в работу', `op:${o.id}`).row();
-    if (isLogin(o.input_type) && ['paid', 'processing'].includes(o.status)) keyboard.text(o.code_requested_at ? '🔑 Запросить код ещё раз' : '🔑 Запросить код', `rc:${o.id}`).row();
+    if (isLogin(o.input_type) && ['paid', 'processing'].includes(o.status) && !o.fix_waiting) keyboard.text(o.code_requested_at ? '🔑 Запросить код ещё раз' : '🔑 Запросить код', `rc:${o.id}`).row();
+    if (['paid', 'processing'].includes(o.status) && (o.kind !== 'product' || (o.input_type && o.input_type !== 'none'))) keyboard.text(o.fix_waiting ? '⏳ Ждём новые данные…' : '✏️ Данные неверные', `rf:${o.id}`).row();
     if (['paid', 'processing'].includes(o.status)) {
       if (o.delivery_mode !== 'code') keyboard.text('✅ Выполнен', `od:${o.id}`);
       keyboard.text('❌ Отменить', `oc:${o.id}`);
@@ -215,6 +219,19 @@ export function createBot(db: Db, config: Config): BotHandle {
       const text = `${'⭐️'.repeat(r.rating)}${'☆'.repeat(5 - r.rating)} <b>Новый отзыв</b>\n${esc(r.title)}\n${who(r)}${r.text ? `\n\n«${esc(r.text)}»` : ''}`;
       await Promise.all(admins.map((chat) => bot.api.sendMessage(chat, text, { parse_mode: 'HTML', reply_markup: appButton('Отзывы', 'admin/reviews') })));
     },
+    async fixRequested(id) {
+      const o = (await db.query('SELECT user_id, title, fix_reason FROM orders WHERE id=$1', [id])).rows[0];
+      if (!o) return;
+      await tellUser(o.user_id, (l) => bt(l, 'fixRequest', { id, title: esc(o.title), reason: esc(reasonText(l, o.fix_reason)) }), `order/${id}`);
+    },
+    async fixSubmitted(id) {
+      const o = (await db.query('SELECT o.title, u.first_name, u.username FROM orders o JOIN users u ON u.id=o.user_id WHERE o.id=$1', [id])).rows[0];
+      if (!o) return;
+      const text = `✏️ <b>Новые данные · заказ №${id}</b>\n${esc(o.title)} · ${who(o)}\nПокупатель исправил данные — можно продолжать.`;
+      await Promise.all(admins.map((chat) => bot.api.sendMessage(chat, text, { parse_mode: 'HTML', reply_markup: appButton('Открыть заказ', 'admin/orders') }).catch(() => {})));
+      const card = await orderCard(id);
+      if (card) await refreshAdminCards('order', String(id), card);
+    },
     async codeRequested(id) {
       const o = (await db.query('SELECT o.user_id, o.title, c.input_type FROM orders o LEFT JOIN categories c ON c.id=o.category_id WHERE o.id=$1', [id])).rows[0];
       if (!o) return;
@@ -321,6 +338,9 @@ export function createBot(db: Db, config: Config): BotHandle {
     },
     async dailyReport(text) {
       await Promise.all(admins.map((chat) => bot.api.sendMessage(chat, text, { parse_mode: 'HTML', reply_markup: appButton('Админка', 'admin') }).catch(() => {})));
+    },
+    async ordersCancelled(ids) {
+      for (const id of ids) await notifier.orderUpdated(id);
     },
     async leaderPrizes(winners, month) {
       for (const w of winners) await tellUser(w.user_id, (l) => bt(l, 'leaderWon', { place: w.place, coins: w.coins, month }), 'leaders');
@@ -548,7 +568,7 @@ export function createBot(db: Db, config: Config): BotHandle {
     if (!isAdmin(ctx)) return ctx.answerCallbackQuery({ text: 'Нет доступа', show_alert: true });
     const [action, id, code] = ctx.callbackQuery.data.split(':');
     const adminId = String(ctx.from.id);
-    const names: Record<string, string> = { rc: 'Запросил код входа', ta: 'Зачислил чек', tr: 'Отклонить чек', tx: 'Отклонил чек', op: 'Взял заказ', od: 'Выполнил заказ', oc: 'Отменить заказ', ox: 'Отменил заказ' };
+    const names: Record<string, string> = { rc: 'Запросил код входа', rf: 'Запросил исправить данные', rx: 'Запросил исправить данные', ta: 'Зачислил чек', tr: 'Отклонить чек', tx: 'Отклонил чек', op: 'Взял заказ', od: 'Выполнил заказ', oc: 'Отменить заказ', ox: 'Отменил заказ' };
     if (names[action]) void db.query("INSERT INTO admin_log (admin_id, source, action, target, details) VALUES ($1,'bot',$2,$3,$4)",
       [adminId, `bot ${names[action]}`, String(id ?? ''), { reason: code ?? '' }]).catch(() => {});
     try {
@@ -570,6 +590,22 @@ export function createBot(db: Db, config: Config): BotHandle {
         const r = await reviewTopup(db, id, adminId, 'rejected', rejectReasons[code]);
         await ctx.answerCallbackQuery({ text: r.changed ? 'Отклонено' : 'Уже обработано: ' + r.status });
         await notifier.topupReviewed(id);
+      } else if (action === 'rf') {
+        // выбор причины: для входа — логин/пароль/аккаунт/2FA, для остальных — ID/ник
+        const card = await orderCard(Number(id));
+        const login = card && isLogin(card.o.input_type);
+        const kb = new InlineKeyboard();
+        const list = login ? ['bad_password', 'bad_login', 'no_account', 'twofa'] : ['bad_id', 'bad_username', 'no_account', 'bad_data'];
+        for (const key of list) kb.text(reasonText('ru', key), `rx:${id}:${key}`).row();
+        kb.text('↩️ Назад', `ob:${id}`);
+        await ctx.editMessageReplyMarkup({ reply_markup: kb });
+        await ctx.answerCallbackQuery();
+      } else if (action === 'rx' && code) {
+        await requestOrderFix(db, Number(id), adminId, code);
+        await notifier.fixRequested(Number(id));
+        await ctx.answerCallbackQuery({ text: 'Покупателю отправлена просьба прислать данные заново' });
+        const card = await orderCard(Number(id));
+        if (card) await refreshAdminCards('order', id, card);
       } else if (action === 'rc') {
         await requestLoginCode(db, Number(id));
         await notifier.codeRequested(Number(id));
