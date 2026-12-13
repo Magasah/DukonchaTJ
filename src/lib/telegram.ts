@@ -82,9 +82,13 @@ export function initTelegram() {
  * Mini App из @BotFather — по нажатию открывается сразу Дӯконча внутри Telegram, с входом. На компьютере — «unsupported».
  */
 export const homeScreen = {
+  /** Есть ли ярлык. Некоторые телефоны не отвечают вовсе — через 1,5 с считаем «неизвестно» (добавить всё равно можно). */
   check(cb: (s: HomeStatus) => void) {
-    if (!at('8.0') || !tg!.checkHomeScreenStatus) return cb('unsupported');
-    try { tg!.checkHomeScreenStatus(cb); } catch { cb('unsupported'); }
+    if (!at('8.0') || !tg!.addToHomeScreen) return cb('unsupported');
+    let answered = false;
+    const reply = (s: HomeStatus) => { if (!answered) { answered = true; cb(s); } };
+    setTimeout(() => reply('unknown'), 1500);
+    try { tg!.checkHomeScreenStatus?.(reply); } catch { reply('unknown'); }
   },
   add(onAdded: () => void) {
     if (!at('8.0') || !tg!.addToHomeScreen) return;
