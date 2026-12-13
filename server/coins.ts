@@ -38,13 +38,20 @@ export async function getCoinSettings(q: Db | Tx): Promise<CoinSettings> {
   const row = (await q.query("SELECT value FROM settings WHERE key='coins'")).rows[0];
   return { ...defaultCoins, ...(row?.value ?? {}) };
 }
+/** Допустимые значения (те же показывает форма в админке). */
+export const coinLimits = {
+  cashbackBps: [0, 2000], maxSpendBps: [0, 9000], checkin: [0, 10_000], referrerReward: [0, 100_000], inviteeReward: [0, 100_000],
+  referralMinOrder: [0, 10_000_000], reviewReward: [0, 10_000], expireDays: [1, 3650], leaderPrizes: [0, 1_000_000],
+} as const;
 export async function saveCoinSettings(db: Db, v: Record<string, unknown>): Promise<CoinSettings> {
-  const ok = typeof v.enabled === 'boolean' && int(v.cashbackBps, 0, 2000) && int(v.maxSpendBps, 0, 9000)
-    && Array.isArray(v.checkin) && v.checkin.length === 7 && v.checkin.every((n) => int(n, 0, 10_000))
-    && int(v.referrerReward, 0, 100_000) && int(v.inviteeReward, 0, 100_000) && int(v.referralMinOrder, 0, 10_000_000)
-    && int(v.reviewReward, 0, 10_000) && int(v.expireDays, 30, 3650)
-    && (v.leaderPrizes === undefined || (Array.isArray(v.leaderPrizes) && v.leaderPrizes.length === 3 && v.leaderPrizes.every((n) => int(n, 0, 1_000_000))));
-  if (!ok) throw new AppError(400, 'coin_settings');
+  // Ошибка называет поле — админ сразу видит, что поправить.
+  const bad = (field: string) => { throw new AppError(400, 'coin_settings', { field, limits: (coinLimits as Record<string, readonly number[]>)[field] ?? null }); };
+  if (typeof v.enabled !== 'boolean') bad('enabled');
+  for (const k of ['cashbackBps', 'maxSpendBps', 'referrerReward', 'inviteeReward', 'referralMinOrder', 'reviewReward', 'expireDays'] as const) {
+    if (!int(v[k], coinLimits[k][0], coinLimits[k][1])) bad(k);
+  }
+  if (!Array.isArray(v.checkin) || v.checkin.length !== 7 || !v.checkin.every((n) => int(n, ...coinLimits.checkin))) bad('checkin');
+  if (v.leaderPrizes !== undefined && (!Array.isArray(v.leaderPrizes) || v.leaderPrizes.length !== 3 || !v.leaderPrizes.every((n) => int(n, ...coinLimits.leaderPrizes)))) bad('leaderPrizes');
   const value: CoinSettings = {
     enabled: v.enabled as boolean, cashbackBps: v.cashbackBps as number, maxSpendBps: v.maxSpendBps as number, checkin: v.checkin as number[],
     referrerReward: v.referrerReward as number, inviteeReward: v.inviteeReward as number, referralMinOrder: v.referralMinOrder as number,

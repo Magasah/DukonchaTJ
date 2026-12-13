@@ -29,7 +29,7 @@ export function errorText(t: Dict, error: unknown): string {
     method_paused: t.methodPaused, maintenance: t.maintenanceTitle, blocked: t.blockedTitle, terms: t.termsTitle,
     heic: t.errHeic, pdf: t.errPdf, receipt_duplicate: t.errDuplicate, otp: t.errOtp, otp_rate: t.errOtpRate, conflict: t.errDuplicate,
     missing: t.errMissing, forbidden: t.errForbidden, busy: t.errBusy,
-    coins: t.errCoins, not_member: t.errNotMember, max_tickets: t.errMaxTickets, ended: t.errEnded, duplicate: t.errAlready, secret: t.errSecret, fix_limit: t.errFixLimit } as Record<string, string>)[code] ?? t.errServer;
+    coins: t.errCoins, not_member: t.errNotMember, max_tickets: t.errMaxTickets, ended: t.errEnded, duplicate: t.errAlready, secret: t.errSecret, fix_limit: t.errFixLimit, coin_settings: 'Проверьте значения правил танга' } as Record<string, string>)[code] ?? t.errServer;
 }
 
 /* ---------- экран ---------- */

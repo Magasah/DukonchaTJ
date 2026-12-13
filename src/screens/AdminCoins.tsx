@@ -66,37 +66,72 @@ export function CoinsAdmin() {
   </>;
 }
 
+/** Границы — те же, что проверяет сервер (server/coins.ts → coinLimits). */
+const LIMITS = {
+  cashbackBps: [0, 2000], maxSpendBps: [0, 9000], checkin: [0, 10_000], referrerReward: [0, 100_000], inviteeReward: [0, 100_000],
+  referralMinOrder: [0, 10_000_000], reviewReward: [0, 10_000], expireDays: [1, 3650], leaderPrizes: [0, 1_000_000],
+} as const;
+type Key = keyof typeof LIMITS;
+/** «12,5» / «12.5» / « 12 » → число; пусто или мусор → NaN. */
+const num2 = (v: string) => (/^\s*\d+([.,]\d{1,2})?\s*$/.test(v) ? Number(v.trim().replace(',', '.')) : NaN);
+const list = (v: string) => v.trim().split(/[\s,;]+/).filter(Boolean).map(int);
+
 function SettingsForm({ initial, saved }: { initial: Settings; saved(): void }) {
   const { t, toast } = useApp();
   const [s, setS] = useState(initial);
+  const [serverField, setServerField] = useState<string | null>(null);
   const [f, setF] = useState({
-    cashback: String(initial.cashbackBps / 100), maxSpend: String(initial.maxSpendBps / 100), checkin: initial.checkin.join(' '),
-    referrer: String(initial.referrerReward), invitee: String(initial.inviteeReward), minOrder: String(initial.referralMinOrder / 100),
+    cashback: String(initial.cashbackBps / 100).replace('.', ','), maxSpend: String(initial.maxSpendBps / 100).replace('.', ','), checkin: initial.checkin.join(' '),
+    referrer: String(initial.referrerReward), invitee: String(initial.inviteeReward), minOrder: String(initial.referralMinOrder / 100).replace('.', ','),
     review: String(initial.reviewReward), expire: String(initial.expireDays), leaders: (initial.leaderPrizes ?? [1000, 500, 250]).join(' '),
   });
-  const set = (k: keyof typeof f) => (v: string) => setF({ ...f, [k]: v });
-  const checkin = f.checkin.trim().split(/[\s,]+/).map(int);
-  const leaders = f.leaders.trim().split(/[\s,]+/).map(int);
+  const set = (k: keyof typeof f) => (v: string) => { setServerField(null); setF({ ...f, [k]: v }); };
+  const checkin = list(f.checkin);
+  const leaders = list(f.leaders);
   const value: Settings = {
-    enabled: s.enabled, cashbackBps: Math.round(Number(f.cashback.replace(',', '.')) * 100), maxSpendBps: Math.round(Number(f.maxSpend.replace(',', '.')) * 100),
-    checkin, referrerReward: int(f.referrer), inviteeReward: int(f.invitee), referralMinOrder: Math.round(Number(f.minOrder.replace(',', '.')) * 100),
+    enabled: s.enabled, cashbackBps: Math.round(num2(f.cashback) * 100), maxSpendBps: Math.round(num2(f.maxSpend) * 100),
+    checkin, referrerReward: int(f.referrer), inviteeReward: int(f.invitee), referralMinOrder: Math.round(num2(f.minOrder) * 100),
     reviewReward: int(f.review), expireDays: int(f.expire), leaderPrizes: leaders,
   };
-  const ok = checkin.length === 7 && checkin.every((n) => !isNaN(n)) && leaders.length === 3 && leaders.every((n) => !isNaN(n)) && Object.values(value).every((v) => typeof v !== 'number' || (isFinite(v) && v >= 0));
+  const inRange = (k: Key, n: number) => Number.isFinite(n) && n >= LIMITS[k][0] && n <= LIMITS[k][1];
+  // текст ошибки под полем (null — всё хорошо)
+  const err = (k: Key, scale = 1, unit = ''): string | false => {
+    const v = value[k] as number | number[];
+    const ok = Array.isArray(v) ? v.every((n) => inRange(k, n)) : inRange(k, v);
+    if (ok && serverField !== k) return false;
+    return `Введите число от ${LIMITS[k][0] / scale} до ${(LIMITS[k][1] / scale).toLocaleString('ru-RU')}${unit}`;
+  };
+  const errors = {
+    cashbackBps: err('cashbackBps', 100, ' %'), maxSpendBps: err('maxSpendBps', 100, ' %'),
+    checkin: checkin.length !== 7 ? `Нужно ровно 7 чисел, сейчас ${checkin.length}` : err('checkin'),
+    referrerReward: err('referrerReward'), inviteeReward: err('inviteeReward'), referralMinOrder: err('referralMinOrder', 100, ' TJS'),
+    reviewReward: err('reviewReward'), expireDays: err('expireDays', 1, ' дней'),
+    leaderPrizes: leaders.length !== 3 ? `Нужно ровно 3 числа, сейчас ${leaders.length}` : err('leaderPrizes'),
+  };
+  const ok = Object.values(errors).every((e) => !e);
+  async function save() {
+    try { await api('/admin/coins/settings', { method: 'PUT', body: value }); toast('Сохранено'); saved(); }
+    catch (error) {
+      const field = (error as { data?: { field?: string } }).data?.field;
+      if (field) { setServerField(field); toast('Проверьте поле, отмеченное красным', 'error'); }
+      else toast(errorText(t, error), 'error');
+    }
+  }
   return <>
     <Group><Row title="Танга включены" sub="Выключите — кешбэк и вход не начисляются, скидка недоступна" trailing={<Switch checked={s.enabled} label="Танга" onChange={(v) => setS({ ...s, enabled: v })} />} /></Group>
     <Card>
-      <Field label="Кешбэк, %" inputMode="decimal" value={f.cashback} onChange={set('cashback')} hint="С оплаченной деньгами части, после выполнения заказа" />
-      <Field label="Скидка танга — максимум, % цены" inputMode="decimal" value={f.maxSpend} onChange={set('maxSpend')} hint="Сервер всё равно не даст скидку ниже минимальной прибыли" />
-      <Field label="Ежедневный вход: 7 наград через пробел" value={f.checkin} onChange={set('checkin')} hint="Например: 2 2 3 3 4 5 30" error={checkin.length !== 7 && 'Нужно ровно 7 чисел'} />
-      <Field label="Пригласившему, танга" inputMode="numeric" value={f.referrer} onChange={set('referrer')} />
-      <Field label="Приглашённому, танга" inputMode="numeric" value={f.invitee} onChange={set('invitee')} />
-      <Field label="Первый заказ друга от, TJS" inputMode="decimal" value={f.minOrder} onChange={set('minOrder')} />
-      <Field label="За отзыв, танга" inputMode="numeric" value={f.review} onChange={set('review')} />
-      <Field label="Сгорают через, дней без движения" inputMode="numeric" value={f.expire} onChange={set('expire')} />
-      <Field label="Призы таблицы лидеров (1, 2, 3 место), танга" value={f.leaders} onChange={set('leaders')} hint="За приглашения месяца, выплата 1-го числа автоматически" error={leaders.length !== 3 && 'Нужно 3 числа'} />
+      <Field label="Кешбэк, %" inputMode="decimal" value={f.cashback} onChange={set('cashback')} error={errors.cashbackBps} hint="От 0 до 20 %. С оплаченной деньгами части, после выполнения заказа. Например: 1 или 1,5" />
+      <Field label="Скидка танга — максимум, % цены" inputMode="decimal" value={f.maxSpend} onChange={set('maxSpend')} error={errors.maxSpendBps} hint="От 0 до 90 %. Сервер всё равно не даст скидку ниже минимальной прибыли" />
+      <Field label="Ежедневный вход: 7 наград через пробел" value={f.checkin} onChange={set('checkin')} error={errors.checkin} hint="Например: 1 1 2 2 3 3 15 (можно 0)" />
+      <Field label="Пригласившему, танга" inputMode="numeric" value={f.referrer} onChange={set('referrer')} error={errors.referrerReward} hint="Целое число, можно 0" />
+      <Field label="Приглашённому, танга" inputMode="numeric" value={f.invitee} onChange={set('invitee')} error={errors.inviteeReward} hint="Целое число, можно 0" />
+      <Field label="Первый заказ друга от, TJS" inputMode="decimal" value={f.minOrder} onChange={set('minOrder')} error={errors.referralMinOrder} />
+      <Field label="За отзыв, танга" inputMode="numeric" value={f.review} onChange={set('review')} error={errors.reviewReward} hint="Целое число, можно 0" />
+      <Field label="Сгорают через, дней без движения" inputMode="numeric" value={f.expire} onChange={set('expire')} error={errors.expireDays} hint="От 1 до 3650 дней" />
+      <Field label="Призы таблицы лидеров (1, 2, 3 место), танга" value={f.leaders} onChange={set('leaders')} error={errors.leaderPrizes} hint="Три числа через пробел, выплата 1-го числа автоматически. 0 0 0 — без призов" />
     </Card>
-    <Button disabled={!ok} onClick={async () => { try { await api('/admin/coins/settings', { method: 'PUT', body: value }); toast('Сохранено'); saved(); } catch (error) { toast(errorText(t, error), 'error'); } }}>Сохранить правила</Button>
+    <span className="t-foot">1 танга = 1 дирам скидки (100 танга = 1 TJS). Изменения действуют сразу для новых начислений; уже начисленные танга не меняются.</span>
+    <Button disabled={!ok} onClick={save}>Сохранить правила</Button>
   </>;
 }
 

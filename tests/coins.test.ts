@@ -92,3 +92,16 @@ test('таблица лидеров: место по приглашениям, �
   assert.equal(board.referrals.me.place, 1);
   assert.ok(!JSON.stringify(board).includes('2101'), 'id не раскрываются');
 });
+
+test('правила танга: можно уменьшать, ошибка называет поле', async () => {
+  const admin = await h.login(ADMIN);
+  const cur = (await admin('/admin/coins')).body.settings;
+  const smaller = { ...cur, cashbackBps: 50, checkin: [1, 1, 1, 1, 1, 1, 5], referrerReward: 0, expireDays: 7, leaderPrizes: [0, 0, 0] };
+  const ok = await admin('/admin/coins/settings', 'PUT', smaller);
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  assert.equal((await admin('/admin/coins')).body.settings.expireDays, 7);
+  const bad = await admin('/admin/coins/settings', 'PUT', { ...smaller, cashbackBps: 5000 });
+  assert.equal(bad.status, 400);
+  assert.equal(bad.body.field, 'cashbackBps');
+  await admin('/admin/coins/settings', 'PUT', cur);
+});
