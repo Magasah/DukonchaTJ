@@ -94,7 +94,7 @@ export async function saveMedia(db: Db, content: Buffer, mime: string) {
 }
 
 /* ---------- поддержка ---------- */
-const messageFields = 'id, author, text, source, has_photo, (photo IS NOT NULL) AS image, created_at';
+const messageFields = 'id, author, text, source, has_photo, (photo IS NOT NULL) AS image, (photo_purged_at IS NOT NULL) AS photo_gone, created_at';
 
 export async function myTicket(db: Db, userId: string) {
   const ticket = (await db.query("SELECT id, status, created_at, unread_admin FROM support_tickets WHERE user_id=$1 ORDER BY (status='open') DESC, id DESC LIMIT 1", [userId])).rows[0];

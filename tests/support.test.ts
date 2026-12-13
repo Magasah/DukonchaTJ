@@ -1,7 +1,7 @@
 /** Чат поддержки: фото из приложения. */
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { setup, uniqueReceipt } from './helpers.ts';
+import { setup, uniqueReceipt, ADMIN } from './helpers.ts';
 import { sniffImage } from '../server/security.ts';
 
 let h: Awaited<ReturnType<typeof setup>>;
@@ -57,4 +57,47 @@ test('админ пишет покупателю из профиля/заказ�
   // второе сообщение — в тот же чат
   const r2 = await admin('/admin/users/3301/message', 'POST', { text: 'Ещё вопрос' });
   assert.equal(r2.body.ticketId, r.body.ticketId);
+});
+
+test('хранение данных: старые чеки, фото и закрытые чаты удаляются, записи и деньги остаются', async () => {
+  const { purgeOld, saveRetention, getRetention } = await import('../server/retention.ts');
+  const before = await getRetention(h.db);
+  await saveRetention(h.db, { receiptDays: 7, photoDays: 7, chatDays: 30 });
+  try {
+    const user = await h.login('3401');
+    const admin = await h.login(ADMIN);
+    // фото в чате: свежее и «старое»
+    const r1 = await user(`/support/photo?key=${h.key()}`, 'POST', await uniqueReceipt(), 'image/png');
+    const r2 = await user(`/support/photo?key=${h.key()}`, 'POST', await uniqueReceipt(), 'image/png');
+    const oldPhoto = r1.body.messages.find((m: { image: boolean }) => m.image).id, newPhoto = r2.body.messages.at(-1).id;
+    await h.db.query("UPDATE support_messages SET created_at = now() - interval '8 days' WHERE id=$1", [oldPhoto]);
+    // одобренный чек 8 дней назад и ещё не проверенный
+    const { rows: [u] } = await h.db.query('SELECT id FROM users WHERE id=3401');
+    const ids = await h.db.query(`INSERT INTO topups (id, user_id, amount, pay_amount, method_id, method_name, details, recipient, status, receipt, request_key, reviewed_at)
+      SELECT gen_random_uuid(), $1, 1000, 1000, id, name, '', '', s, '\\x01'::bytea, gen_random_uuid(), now() - interval '8 days'
+      FROM payment_methods, (VALUES ('approved'), ('rejected')) v(s) LIMIT 2 RETURNING id, status`, [u.id]);
+    // закрытый чат 31 день назад
+    const { rows: [t] } = await h.db.query("INSERT INTO support_tickets (user_id, status, closed_at, updated_at) VALUES (3401, 'closed', now() - interval '31 days', now() - interval '31 days') RETURNING id");
+    await h.db.query("INSERT INTO support_messages (ticket_id, author, text) VALUES ($1, 'user', 'старый вопрос')", [t.id]);
+
+    let total = { receipts: 0, photos: 0, chats: 0 };
+    for (let i = 0; i < 5; i++) { const r = await purgeOld(h.db); total = { receipts: total.receipts + r.receipts, photos: total.photos + r.photos, chats: total.chats + r.chats }; }
+    assert.ok(total.receipts >= 2 && total.photos >= 1 && total.chats >= 1, JSON.stringify(total));
+
+    const msgs = (await h.db.query('SELECT id, photo IS NULL AS gone, photo_purged_at IS NOT NULL AS purged FROM support_messages WHERE id = ANY($1)', [[oldPhoto, newPhoto]])).rows;
+    assert.deepEqual(msgs.find((m) => m.id === oldPhoto), { id: oldPhoto, gone: true, purged: true });
+    assert.deepEqual(msgs.find((m) => m.id === newPhoto), { id: newPhoto, gone: false, purged: false }, 'свежее фото не тронуто');
+    for (const row of ids.rows) {
+      const tp = (await h.db.query('SELECT status, receipt_purged_at, length(receipt) AS len FROM topups WHERE id=$1', [row.id])).rows[0];
+      assert.equal(tp.status, row.status, 'запись пополнения осталась');
+      assert.ok(tp.receipt_purged_at);
+      assert.equal((await admin(`/topups/${row.id}/receipt`)).status, 410, 'админ видит «чек удалён», а не ошибку');
+    }
+    assert.equal((await h.db.query('SELECT count(*)::int AS n FROM support_tickets WHERE id=$1', [t.id])).rows[0].n, 0, 'старый закрытый чат удалён');
+    assert.equal((await user('/support')).status, 200);
+    // неверный срок — понятная ошибка
+    await assert.rejects(saveRetention(h.db, { receiptDays: 1 }), /retention/);
+  } finally {
+    await saveRetention(h.db, before);
+  }
 });

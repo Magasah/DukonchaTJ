@@ -1,3 +1,4 @@
+import { StorageAdmin } from './AdminStorage';
 import { useEffect, useState } from 'react';
 import { api, imageUrl } from '../lib/api';
 import { date, num, tjs } from '../lib/format';
@@ -23,7 +24,7 @@ const cancelReasons = ['Временно нет в наличии', 'Невер�
 const titles: Record<string, string> = {
   receipts: 'Чеки', orders: 'Заказы', chats: 'Чаты поддержки', chat: 'Чат', users: 'Пользователи', user: 'Профиль',
   banners: 'Баннеры и реклама', prices: 'Цены', methods: 'Реквизиты', settings: 'Оформление и режимы',
-  catalog: 'Товары и категории', category: 'Категория', product: 'Товар', reviews: 'Отзывы', security: 'Безопасность', broadcast: 'Рассылка', coins: 'Танга и розыгрыши',
+  catalog: 'Товары и категории', category: 'Категория', product: 'Товар', reviews: 'Отзывы', security: 'Безопасность', broadcast: 'Рассылка', coins: 'Танга и розыгрыши', storage: 'Хранение данных',
 };
 
 /** Маршруты: admin, admin/receipts, admin/chat/12, admin/user/123… */
@@ -43,7 +44,7 @@ function AdminScreens({ section, id, query }: { section: string; id: string; que
       : section === 'chats' ? <Chats /> : section === 'chat' ? <Chat id={Number(id)} />
       : section === 'users' ? <Users /> : section === 'user' ? <UserProfile id={id} />
       : section === 'banners' ? <BannersAdmin /> : section === 'settings' ? <AppSettingsForm />
-      : section === 'coins' ? <CoinsAdmin /> : section === 'reviews' ? <ReviewsAdmin /> : section === 'security' ? <SecurityAdmin /> : section === 'broadcast' ? <BroadcastAdmin />
+      : section === 'coins' ? <CoinsAdmin /> : section === 'reviews' ? <ReviewsAdmin /> : section === 'security' ? <SecurityAdmin /> : section === 'broadcast' ? <BroadcastAdmin /> : section === 'storage' ? <StorageAdmin />
       : section === 'catalog' ? <AdminCatalogHome /> : section === 'category' ? <AdminCategory id={id} /> : section === 'product' ? <AdminProduct id={id} categoryId={query.get('cat') ?? ''} />
       : <Empty icon="alert" title="404" />}
   </Screen>;
@@ -79,6 +80,7 @@ function AdminHome() {
       <Row href="#/admin/settings" icon={<Tile icon="sparkles" tone="indigo" />} title="Оформление и режимы" sub="Сезонный стиль, обслуживание" />
       <Row href="#/admin/broadcast" icon={<Tile icon="send" tone="blue" />} title="Рассылка" sub="Сообщение всем покупателям в бот" />
       <Row href="#/admin/security" icon={<Tile icon="shield" tone="green" />} title="Безопасность" sub="2FA, журнал действий" />
+      <Row href="#/admin/storage" icon={<Tile icon="chart" tone="gray" />} title="Хранение данных" sub="Место на сервере, очистка старых чеков и фото" />
     </Group>
   </>;
 }

@@ -86,7 +86,7 @@ export function Chat({ id }: { id: number }) {
       <Row href={'#/admin/user/' + c.user_id} icon={<Tile icon="user" tone="blue" />} title={who(c)} sub={`Баланс ${tjs(c.balance)} · язык ${c.lang}`} />
       {c.username && <Row onClick={() => openLink('https://t.me/' + c.username)} icon={<Tile icon="chat" tone="indigo" />} title="Написать в Telegram лично" />}
     </Group>
-    <div className="chat">
+    <div className="chat chat-wallpaper">
       <ChatMessages messages={c.messages} mine="admin" labels={{ other: 'Покупатель', telegram: 'из Telegram' }} />
       <div ref={end} />
     </div>

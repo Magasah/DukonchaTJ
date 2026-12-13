@@ -11,6 +11,7 @@ import { createBackup } from './backup.ts';
 import type { Db } from './db.ts';
 import { tjs } from './money.ts';
 import { cancelStaleFixes, wipeOldLogins } from './store.ts';
+import { purgeOld } from './retention.ts';
 
 export type AdminAlerts = {
   remindTopup(topupId: string, minutes: number): Promise<void>;
@@ -83,7 +84,9 @@ export function startJobs(db: Db, alerts: AdminAlerts | null, log: (m: string) =
       return ids.length;
     });
     await run('wipe-logins', () => wipeOldLogins(db));   // данные входа живут не дольше 48 часов
-    if (new Date().getMinutes() === 7) await run('coins-expire', () => expireCoins(db));   // раз в час: сгорание танга после долгой неактивности
+    if (new Date().getMinutes() === 7) await run('coins-expire', () => expireCoins(db));
+    // Раз в час: старые чеки, фото из чата и закрытые чаты — по срокам из админки («Хранение данных»).
+    if (new Date().getMinutes() === 17) await run('retention', async () => { for (let i = 0; i < 10; i++) { const r = await purgeOld(db); if (!r.receipts && !r.photos && !r.chats) break; } });   // раз в час: сгорание танга после долгой неактивности
     if (!alerts) return;
     await run('remind', () => remind(db, alerts));
     await run('daily', async () => {

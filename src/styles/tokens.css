@@ -10,6 +10,10 @@
   --text-3: rgba(60, 60, 67, .35);
   --accent: #007AFF;
   --accent-soft: rgba(0, 122, 255, .12);
+  /* Фон чата поддержки: спокойный мятно-голубой градиент + еле заметный узор (как обои в Telegram) */
+  --chat-bg: linear-gradient(165deg, #DCEAF3 0%, #E3EFE6 55%, #EEE9DC 100%);
+  --chat-pattern: url('/brand/chat-pattern-light.svg');
+  --chat-glass: rgba(242, 242, 247, .78);
   --on-accent: #FFFFFF;
   --success: #34C759;
   --warning: #FF9F0A;
@@ -39,6 +43,9 @@
 
 :root[data-theme='dark'] {
   --bg: #000000;
+  --chat-bg: linear-gradient(165deg, #0D1A24 0%, #0B1A18 55%, #16140F 100%);
+  --chat-pattern: url('/brand/chat-pattern-dark.svg');
+  --chat-glass: rgba(10, 16, 20, .72);
   --card: #1C1C1E;
   --fill: #2C2C2E;
   --fill-strong: #3A3A3C;

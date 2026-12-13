@@ -30,6 +30,7 @@ import {
 /** Версия правил. Подняли — все покупатели примут их заново перед следующей покупкой. */
 export const TERMS_VERSION = 1;
 import { getRateSettings, refreshRate, saveRateSettings } from './rates.ts';
+import { getRetention, purgeOld, saveRetention, storageStats } from './retention.ts';
 import { adminCatalog, archiveProduct, previewPrice, saveCategory, saveProduct, shop, shopProduct } from './catalog.ts';
 
 declare module 'express-serve-static-core' { interface Request { userId: string; isAdmin: boolean } }
@@ -371,10 +372,11 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
   }));
   app.get('/api/topups/:id/receipt', route(async (req, res) => {
     if (!uuid.test(param(req, 'id'))) throw new AppError(404, 'missing');
-    const row = (await db.query('SELECT user_id, receipt FROM topups WHERE id=$1', [param(req, 'id')])).rows[0];
+    const row = (await db.query('SELECT user_id, receipt, receipt_purged_at FROM topups WHERE id=$1', [param(req, 'id')])).rows[0];
     if (!row?.receipt) throw new AppError(404, 'missing');
     // Чужой чек видит только админ, и только после кода 2FA (как вся админка). Остальным — «не найдено», без подсказки, что он существует.
     if (row.user_id !== req.userId && !(req.isAdmin && await adminVerified(req))) throw new AppError(404, 'missing');
+    if (row.receipt_purged_at) throw new AppError(410, 'purged');   // картинку удалили по сроку хранения — запись осталась
     res.set('Cache-Control', 'private, max-age=600').type('image/webp').send(row.receipt);
   }));
 
@@ -526,7 +528,7 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
   app.get('/api/admin/overview', route(async (_req, res) => {
     const [topups, orders, stats] = await Promise.all([
       db.query(`SELECT t.id, t.amount, t.fee, t.pay_amount, t.method_name, t.status, t.reason, t.submitted_at, t.created_at, t.user_id, u.username, u.first_name,
-                  t.receipt_similar, t.receipt_distance, s.status AS similar_status, s.user_id AS similar_user, s.submitted_at AS similar_at,
+                  t.receipt_similar, t.receipt_distance, t.receipt_purged_at, s.status AS similar_status, s.user_id AS similar_user, s.submitted_at AS similar_at,
                   (s.user_id IS NOT NULL AND s.user_id <> t.user_id) AS similar_other_user
                 FROM topups t JOIN users u ON u.id=t.user_id LEFT JOIN topups s ON s.id=t.receipt_similar WHERE t.status IN ('pending','approved','rejected')
                 ORDER BY (t.status='pending') DESC, COALESCE(t.submitted_at, t.created_at) DESC LIMIT 60`),
@@ -679,6 +681,18 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
 
   app.get('/api/admin/coins', route(async (_req, res) => {
     res.json({ settings: await getCoinSettings(db), stats: await coinStats(db), tasks: await adminTasks(db), giveaways: await adminGiveaways(db) });
+  }));
+  // Хранение данных: сроки очистки, сколько места занято, очистка по кнопке.
+  app.get('/api/admin/storage', route(async (_req, res) => { res.json({ retention: await getRetention(db), stats: await storageStats(db) }); }));
+  app.put('/api/admin/retention', route(async (req, res) => { res.json(await saveRetention(db, req.body ?? {})); }));
+  app.post('/api/admin/storage/purge', route(async (_req, res) => {
+    const total = { receipts: 0, photos: 0, chats: 0 };
+    for (let i = 0; i < 25; i++) {   // до 5 000 строк за нажатие, дальше догонит фоновая очистка
+      const r = await purgeOld(db);
+      total.receipts += r.receipts; total.photos += r.photos; total.chats += r.chats;
+      if (!r.receipts && !r.photos && !r.chats) break;
+    }
+    res.json({ purged: total, stats: await storageStats(db) });
   }));
   app.put('/api/admin/coins/settings', route(async (req, res) => { res.json(await saveCoinSettings(db, req.body ?? {})); }));
   app.post('/api/admin/coins/tasks', route(async (req, res) => { res.json({ id: await saveTask(db, null, req.body ?? {}) }); }));
