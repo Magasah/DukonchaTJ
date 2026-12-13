@@ -17,7 +17,9 @@ export type WebApp = {
   BackButton: { show(): void; hide(): void; onClick(fn: () => void): void; offClick(fn: () => void): void };
   HapticFeedback?: Haptic;
   onEvent(name: string, fn: () => void): void; offEvent(name: string, fn: () => void): void;
+  addToHomeScreen?(): void; checkHomeScreenStatus?(cb: (status: HomeStatus) => void): void;
 };
+export type HomeStatus = 'unsupported' | 'unknown' | 'added' | 'missed';
 
 export const tg: WebApp | undefined = (() => {
   const app = (window as unknown as { Telegram?: { WebApp?: WebApp } }).Telegram?.WebApp;
@@ -74,3 +76,20 @@ export function initTelegram() {
   // Случайно нажали «Закрыть» или смахнули — Telegram спросит «Закрыть приложение?». Ничего не потеряется и так (черновики на сервере), но и не вылетим.
   if (at('6.2')) tg.enableClosingConfirmation?.();
 }
+
+/**
+ * Значок на главном экране телефона (Telegram 8.0+, Android и iOS). Telegram сам создаёт ярлык с названием и иконкой
+ * Mini App из @BotFather — по нажатию открывается сразу Дӯконча внутри Telegram, с входом. На компьютере — «unsupported».
+ */
+export const homeScreen = {
+  check(cb: (s: HomeStatus) => void) {
+    if (!at('8.0') || !tg!.checkHomeScreenStatus) return cb('unsupported');
+    try { tg!.checkHomeScreenStatus(cb); } catch { cb('unsupported'); }
+  },
+  add(onAdded: () => void) {
+    if (!at('8.0') || !tg!.addToHomeScreen) return;
+    const done = () => { tg!.offEvent('homeScreenAdded', done); onAdded(); };
+    tg!.onEvent('homeScreenAdded', done);
+    tg!.addToHomeScreen();
+  },
+};

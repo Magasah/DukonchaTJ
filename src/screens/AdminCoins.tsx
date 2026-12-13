@@ -6,7 +6,7 @@ import { useQuery } from '../lib/hooks';
 import { Button, Card, Empty, ErrorState, Field, Group, Notice, Row, Segmented, Sheet, Skeleton, Status, Switch, Tile, errorText, useApp } from '../ui';
 import type { Giveaway } from './Coins';
 
-type Settings = { leaderPrizes: number[]; enabled: boolean; cashbackBps: number; maxSpendBps: number; checkin: number[]; referrerReward: number; inviteeReward: number; referralMinOrder: number; reviewReward: number; expireDays: number };
+type Settings = { leaderPrizes: number[]; enabled: boolean; cashbackBps: number; feeFixed: number; feeBps: number; checkin: number[]; referrerReward: number; inviteeReward: number; referralMinOrder: number; reviewReward: number; expireDays: number };
 type Task = { id: number; channel: string; title: string; title_tj: string; title_en: string; reward: number; sponsor: string; active: boolean; position: number; claimed: number };
 type Data = { settings: Settings; stats: { issued: number; spent: number; expired: number; outstanding: number; checkins_today: number; referred: number }; tasks: Task[]; giveaways: Giveaway[] };
 
@@ -68,7 +68,7 @@ export function CoinsAdmin() {
 
 /** Границы — те же, что проверяет сервер (server/coins.ts → coinLimits). */
 const LIMITS = {
-  cashbackBps: [0, 2000], maxSpendBps: [0, 9000], checkin: [0, 10_000], referrerReward: [0, 100_000], inviteeReward: [0, 100_000],
+  cashbackBps: [0, 2000], feeFixed: [0, 100_000], feeBps: [0, 1000], checkin: [0, 10_000], referrerReward: [0, 100_000], inviteeReward: [0, 100_000],
   referralMinOrder: [0, 10_000_000], reviewReward: [0, 10_000], expireDays: [1, 3650], leaderPrizes: [0, 1_000_000],
 } as const;
 type Key = keyof typeof LIMITS;
@@ -81,7 +81,7 @@ function SettingsForm({ initial, saved }: { initial: Settings; saved(): void }) 
   const [s, setS] = useState(initial);
   const [serverField, setServerField] = useState<string | null>(null);
   const [f, setF] = useState({
-    cashback: String(initial.cashbackBps / 100).replace('.', ','), maxSpend: String(initial.maxSpendBps / 100).replace('.', ','), checkin: initial.checkin.join(' '),
+    cashback: String(initial.cashbackBps / 100).replace('.', ','), fee: String((initial.feeFixed ?? 100) / 100).replace('.', ','), feePct: String((initial.feeBps ?? 0) / 100).replace('.', ','), checkin: initial.checkin.join(' '),
     referrer: String(initial.referrerReward), invitee: String(initial.inviteeReward), minOrder: String(initial.referralMinOrder / 100).replace('.', ','),
     review: String(initial.reviewReward), expire: String(initial.expireDays), leaders: (initial.leaderPrizes ?? [1000, 500, 250]).join(' '),
   });
@@ -89,7 +89,7 @@ function SettingsForm({ initial, saved }: { initial: Settings; saved(): void }) 
   const checkin = list(f.checkin);
   const leaders = list(f.leaders);
   const value: Settings = {
-    enabled: s.enabled, cashbackBps: Math.round(num2(f.cashback) * 100), maxSpendBps: Math.round(num2(f.maxSpend) * 100),
+    enabled: s.enabled, cashbackBps: Math.round(num2(f.cashback) * 100), feeFixed: Math.round(num2(f.fee) * 100), feeBps: Math.round(num2(f.feePct) * 100),
     checkin, referrerReward: int(f.referrer), inviteeReward: int(f.invitee), referralMinOrder: Math.round(num2(f.minOrder) * 100),
     reviewReward: int(f.review), expireDays: int(f.expire), leaderPrizes: leaders,
   };
@@ -102,7 +102,7 @@ function SettingsForm({ initial, saved }: { initial: Settings; saved(): void }) 
     return `Введите число от ${LIMITS[k][0] / scale} до ${(LIMITS[k][1] / scale).toLocaleString('ru-RU')}${unit}`;
   };
   const errors = {
-    cashbackBps: err('cashbackBps', 100, ' %'), maxSpendBps: err('maxSpendBps', 100, ' %'),
+    cashbackBps: err('cashbackBps', 100, ' %'), feeFixed: err('feeFixed', 100, ' TJS'), feeBps: err('feeBps', 100, ' %'),
     checkin: checkin.length !== 7 ? `Нужно ровно 7 чисел, сейчас ${checkin.length}` : err('checkin'),
     referrerReward: err('referrerReward'), inviteeReward: err('inviteeReward'), referralMinOrder: err('referralMinOrder', 100, ' TJS'),
     reviewReward: err('reviewReward'), expireDays: err('expireDays', 1, ' дней'),
@@ -118,10 +118,15 @@ function SettingsForm({ initial, saved }: { initial: Settings; saved(): void }) 
     }
   }
   return <>
-    <Group><Row title="Танга включены" sub="Выключите — кешбэк и вход не начисляются, скидка недоступна" trailing={<Switch checked={s.enabled} label="Танга" onChange={(v) => setS({ ...s, enabled: v })} />} /></Group>
+    <Group><Row title="Танга включены" sub="Выключите — кешбэк и вход не начисляются, батарейка не работает (сбор платится сомони)" trailing={<Switch checked={s.enabled} label="Танга" onChange={(v) => setS({ ...s, enabled: v })} />} /></Group>
+    <Card>
+      <span className="t-headline">Сервисный сбор заказа</span>
+      <span className="t-foot">Добавляется к цене каждого заказа. Покупатель платит его сомони или батарейкой (танга). Цена товара и наценка — всегда деньгами. 0 и 0 — без сбора.</span>
+      <Field label="Сбор, TJS" inputMode="decimal" value={f.fee} onChange={set('fee')} error={errors.feeFixed} hint="От 0 до 1 000 TJS. Например: 1 или 1,5. Это же — цена одного заряда батарейки в танга ×100" />
+      <Field label="Плюс % от цены" inputMode="decimal" value={f.feePct} onChange={set('feePct')} error={errors.feeBps} hint="От 0 до 10 %. Обычно 0 — тогда сбор одинаковый для всех заказов" />
+    </Card>
     <Card>
       <Field label="Кешбэк, %" inputMode="decimal" value={f.cashback} onChange={set('cashback')} error={errors.cashbackBps} hint="От 0 до 20 %. С оплаченной деньгами части, после выполнения заказа. Например: 1 или 1,5" />
-      <Field label="Скидка танга — максимум, % цены" inputMode="decimal" value={f.maxSpend} onChange={set('maxSpend')} error={errors.maxSpendBps} hint="От 0 до 90 %. Сервер всё равно не даст скидку ниже минимальной прибыли" />
       <Field label="Ежедневный вход: 7 наград через пробел" value={f.checkin} onChange={set('checkin')} error={errors.checkin} hint="Например: 1 1 2 2 3 3 15 (можно 0)" />
       <Field label="Пригласившему, танга" inputMode="numeric" value={f.referrer} onChange={set('referrer')} error={errors.referrerReward} hint="Целое число, можно 0" />
       <Field label="Приглашённому, танга" inputMode="numeric" value={f.invitee} onChange={set('invitee')} error={errors.inviteeReward} hint="Целое число, можно 0" />

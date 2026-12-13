@@ -6,9 +6,9 @@ import { useQuery } from '../lib/hooks';
 import { haptic, openLink } from '../lib/telegram';
 import { api } from '../lib/api';
 import { RecipientInput, emptyRecipient, recipientPayload, recipientValid, type InputType, type Recipient } from './Catalog';
-import { Button, Card, CopyButton, Empty, ErrorState, Group, Icon, Notice, Row, Screen, Skeleton, Status, Tile, errorText, useApp } from '../ui';
+import { Battery, Button, Card, CopyButton, Empty, ErrorState, Group, Icon, Notice, Row, Screen, Skeleton, Status, Tile, errorText, useApp } from '../ui';
 
-export type Order = { id: number; kind: 'stars' | 'premium' | 'steam' | 'product'; units: number; recipient: string; title: string; price: number; status: 'paid' | 'processing' | 'done' | 'cancelled'; cancel_reason: string; created_at: string; updated_at: string; icon?: string | null; delivery?: string; redeem_url?: string | null; product_id?: number | null; my_rating?: number | null; input_type?: string | null; code_needed?: boolean; code_sent?: boolean;
+export type Order = { id: number; kind: 'stars' | 'premium' | 'steam' | 'product'; units: number; recipient: string; title: string; price: number; fee?: number; fee_coins?: number; status: 'paid' | 'processing' | 'done' | 'cancelled'; cancel_reason: string; created_at: string; updated_at: string; icon?: string | null; delivery?: string; redeem_url?: string | null; product_id?: number | null; my_rating?: number | null; input_type?: string | null; code_needed?: boolean; code_sent?: boolean;
   fix_needed?: boolean; fix_reason?: string; fix_deadline?: string | null; fix_sent?: boolean };
 
 export const kindTile = (kind: Order['kind'], icon?: string | null) => kind === 'product' ? <img className="tile" src={icon || '/catalog/icons/telegram.webp'} alt="" style={{ objectFit: 'cover' }} /> : kind === 'stars' ? <Tile icon="star" tone="star" /> : kind === 'premium' ? <Tile icon="diamond" tone="premium" /> : <Tile img="/icons/steam.svg" tone="steam" />;
@@ -61,7 +61,9 @@ export function OrderDetail({ id }: { id: number }) {
     </Card>}
     <Group>
       {o.recipient && <Row title={t.recipient} value={o.kind === 'steam' || o.kind === 'product' ? o.recipient : '@' + o.recipient} />}
-      <Row title={t.price} value={tjs(o.price)} strong />
+      <Row title={t.price} value={tjs(o.price)} strong={!o.fee} />
+      {!!o.fee && <Row title={t.feeTitle} value={o.fee_coins
+        ? <span className="battery-paid"><Battery level={1} size={16} />{t.feeByBattery}</span> : tjs(o.fee)} />}
       {o.cancel_reason && <Row title={t.reason} value={o.cancel_reason} />}
     </Group>
     {o.status === 'done' && (o.my_rating

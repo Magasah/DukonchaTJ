@@ -51,7 +51,7 @@ export async function dailyReportText(db: Db, date = dushanbeDate()) {
   const from = `${date}T00:00:00+05:00`;
   const { rows: [r] } = await db.query(
     `SELECT
-       (SELECT COALESCE(SUM(price - coins),0)::int  FROM orders WHERE status <> 'cancelled' AND created_at >= $1) AS revenue,
+       (SELECT COALESCE(SUM(price - coins + fee - fee_coins),0)::int  FROM orders WHERE status <> 'cancelled' AND created_at >= $1) AS revenue,
        (SELECT COALESCE(SUM(profit),0)::int FROM orders WHERE status <> 'cancelled' AND created_at >= $1) AS profit,
        (SELECT COUNT(*)::int FROM orders WHERE created_at >= $1) AS orders,
        (SELECT COUNT(*)::int FROM orders WHERE status = 'cancelled' AND created_at >= $1) AS cancelled,

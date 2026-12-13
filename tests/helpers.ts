@@ -19,6 +19,8 @@ export async function setup(env: Record<string, string> = {}, members: Set<strin
   await reset.end();
   const db: Db = createPool(url);
   await migrate(db);
+  // Старые тесты денег считают без сервисного сбора; сбор и батарейку проверяет отдельный тест (он включает сбор сам).
+  await db.query(`INSERT INTO settings (key, value) VALUES ('coins', '{"feeFixed":0,"feeBps":0}') ON CONFLICT (key) DO UPDATE SET value = settings.value || '{"feeFixed":0,"feeBps":0}'`);
   await db.query("UPDATE payment_methods SET status='active', details='+992 900 00 00 01', recipient='Тест', app_link='https://pay.example.tj/?s={amount}' WHERE id IN ('alif','dc')");
   const events: string[] = [];
   const notifier: Notifier = {

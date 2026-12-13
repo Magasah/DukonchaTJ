@@ -8,12 +8,12 @@ import { fill } from '../i18n';
 import { date, num, tjs } from '../lib/format';
 import { invalidate, useQuery } from '../lib/hooks';
 import { haptic, openLink } from '../lib/telegram';
-import { COIN, CoinAmount } from './CoinsRow';
+import { BatteryCard, COIN, CoinAmount } from './CoinsRow';
 import { Button, Card, CopyButton, Empty, ErrorState, Group, Icon, Row, Screen, Skeleton, Segmented, Status, Tile, errorText, useApp } from '../ui';
 
-type Rules = { cashbackBps: number; maxSpendBps: number; referrerReward: number; inviteeReward: number; referralMinOrder: number; reviewReward: number; expireDays: number };
+type Rules = { cashbackBps: number; feeFixed: number; feeBps: number; referrerReward: number; inviteeReward: number; referralMinOrder: number; reviewReward: number; expireDays: number };
 type Overview = {
-  balance: number; enabled: boolean; expiresAt: string | null; rules: Rules;
+  balance: number; charges: number; enabled: boolean; expiresAt: string | null; rules: Rules;
   checkin: { done: boolean; streak: number; rewards: number[] };
   referral: { code: string; invited: number; bought: number; earned: number };
   tasks: { id: number; channel: string; title: string; title_tj: string; title_en: string; reward: number; sponsor: string; done: boolean }[];
@@ -87,9 +87,9 @@ export function CoinsScreen() {
       <div className="grow">
         <span className="t-foot">{t.coinsLead}</span>
         <span className="t-money num">{num(d.balance)} <small>{t.tanga}</small></span>
-        <span className="t-sub">{fill(t.coinsWorth, { amount: tjs(d.balance) })}</span>
       </div>
     </div>
+    {r.feeFixed > 0 && <BatteryCard charges={d.charges} />}
     {d.expiresAt && <span className="t-foot" style={{ marginTop: -16 }}>{fill(t.expiresOn, { date: date(d.expiresAt, lang) })}</span>}
 
     {/* ежедневный вход */}
@@ -143,7 +143,7 @@ export function CoinsScreen() {
 
     <Group header={t.howTitle}>
       <Row icon={<Tile icon="bag" tone="green" />} title={fill(t.coinHow1, { pct: pct(r.cashbackBps) })} />
-      <Row icon={<Tile icon="coin" tone="coin" />} title={fill(t.coinHow2, { pct: pct(r.maxSpendBps) })} />
+      <Row icon={<Tile icon="coin" tone="green" />} title={fill(t.coinHow2, { fee: tjs(r.feeFixed) + (r.feeBps ? ' + ' + pct(r.feeBps) : '') })} />
       {r.reviewReward > 0 && <Row icon={<Tile icon="star" tone="star" />} title={fill(t.coinHow5, { n: r.reviewReward })} />}
       <Row icon={<Tile icon="shield" tone="indigo" />} title={t.coinHow3} />
       <Row icon={<Tile icon="clock" tone="gray" />} title={fill(t.coinHow4, { days: r.expireDays })} />

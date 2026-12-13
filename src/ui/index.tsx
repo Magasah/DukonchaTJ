@@ -12,7 +12,7 @@ export type AppConfig = { season: Season; effects: boolean; maintenance: boolean
   contacts?: { email: string; telegram: string; channel: string; instagram: string; tiktok: string }; requiredChannel?: string; seller?: { name: string; inn: string; city: string } };
 export type Me = {
   user: { id: string; username: string; first_name: string; last_name: string; photo_url: string; lang: Lang; lang_chosen?: boolean; blocked: boolean; block_reason: string };
-  balance: number; coins: number; coinsEnabled: boolean; fixOrder?: number | null; isAdmin: boolean; support: string; supportUnread: number; app: AppConfig; botUsername?: string;
+  balance: number; coins: number; coinsEnabled: boolean; fee?: { fixed: number; bps: number }; charges?: number; fixOrder?: number | null; isAdmin: boolean; support: string; supportUnread: number; app: AppConfig; botUsername?: string;
   subscription: { channel: string; ok: boolean };
   needsTerms?: boolean; termsVersion?: number; pendingReview?: { id: number; title: string; kind: string; icon: string | null } | null;
   openTopup: { id: string; status: 'draft' | 'pending'; amount: number } | null;
@@ -213,3 +213,7 @@ export function TabBar({ active }: { active: string }) {
 }
 
 declare global { interface Window { Telegram?: { WebApp?: { initData?: string } } } }
+
+/** Сервисный сбор заказа — та же формула, что на сервере (сервер всё равно перепроверяет). */
+export const serviceFee = (me: { fee?: { fixed: number; bps: number } }, price: number) => me.fee ? me.fee.fixed + Math.ceil(price * me.fee.bps / 10_000) : 0;
+export { Battery, batteryLevel } from './Battery';

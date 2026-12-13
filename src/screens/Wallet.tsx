@@ -5,8 +5,9 @@ import { fill } from '../i18n';
 import { date, moneyInput, parseMoney, tjs } from '../lib/format';
 import { go, invalidate, useQuery, useRoute, useStored } from '../lib/hooks';
 import { haptic, openLink } from '../lib/telegram';
+import { CoinAmount } from './CoinsRow';
 import {
-  Button, Card, Chips, CopyButton, Empty, ErrorState, Field, Group, Icon, Notice, Row, Screen, Skeleton, Tile, errorText, useApp,
+  Battery, batteryLevel, Button, Card, Chips, CopyButton, Empty, ErrorState, Field, Group, Icon, Notice, Row, Screen, Skeleton, Tile, errorText, useApp,
 } from '../ui';
 
 type Method = { id: string; name: string; logo: string; note: string; status: 'active' | 'paused'; fee_bps: number; min_amount: number; paused_text: string };
@@ -21,7 +22,7 @@ type WalletData = {
 
 /* ---------- главный экран кошелька ---------- */
 export function Wallet() {
-  const { t, lang } = useApp();
+  const { t, lang, me } = useApp();
   const wallet = useQuery<WalletData>('/wallet');
   const w = wallet.data;
   if (wallet.error && !w) return <Screen title={t.walletTitle}><ErrorState error={wallet.error} retry={wallet.reload} /></Screen>;
@@ -36,6 +37,10 @@ export function Wallet() {
             {w.open.status === 'pending' ? t.pendingTitle : t.st_draft} · {tjs(w.open.amount)}</Button>
         : <Button href="#/wallet/topup" icon={<Icon name="plus" />}>{t.topUp}</Button>}
     </Card>
+    {me.coinsEnabled && !!me.fee?.fixed && <Group header={t.batteryLead}>
+      <Row href="#/coins" icon={<span className="row-battery"><Battery level={batteryLevel(me.charges ?? 0)} size={30} /></span>} title={fill(t.batteryCharges, { n: me.charges ?? 0 })}
+        sub={(me.charges ?? 0) > 0 ? t.batteryChargeSub : t.batteryEmpty} value={<CoinAmount n={me.coins} />} />
+    </Group>}
     {lastRejected && <Notice icon="alert" tone="warning"><b>{t.rejectedTitle}</b> · {tjs(lastRejected.amount)}<br />{t.reason}: {lastRejected.reason}</Notice>}
     {w.history.length
       ? <Group header={t.history}>{w.history.map((h) =>

@@ -1,5 +1,6 @@
 /**
- * Танга — бонусная монета Дӯконча. 1 танга = 1 дирам скидки (100 танга = 1 TJS).
+ * Танга — бонусная монета Дӯконча. Работает как «батарейка» (как в Tonkeeper): оплачивает только сервисный сбор заказа.
+ * Цена товара и наценка всегда оплачиваются деньгами — магазин не уходит в минус ни на одном заказе.
  *
  * Правила (как для денег, см. AGENTS.md):
  *  - только целые числа; баланс = сумма строк coin_ledger (таблица только на добавление, баланс не уходит в минус — триггер);
@@ -7,19 +8,20 @@
  *  - каждое начисление защищено уникальным индексом (user_id, kind, ref): один кешбэк на заказ, один вход в день и т.д.;
  *  - танга нельзя купить, вывести или перевести — только заработать и потратить здесь.
  *
- * Скидка танга никогда не съедает прибыль ниже minProfit: максимум = min(maxSpendBps от цены, прибыль − minProfit).
+ * Сбор = feeFixed + feeBps от цены (вверх). Батарейкой сбор оплачивается целиком: 1 танга = 1 дирам сбора.
  */
 import { createHash, randomBytes } from 'node:crypto';
 import type { Db, Tx } from './db.ts';
 import { tx } from './db.ts';
-import { AppError, getPricing, lockUser } from './store.ts';
+import { AppError, lockUser } from './store.ts';
 import type { Membership } from './membership.ts';
 
 /* ---------- настройки ---------- */
 export type CoinSettings = {
   enabled: boolean;
   cashbackBps: number;       // кешбэк от оплаченной деньгами суммы, bps (200 = 2%)
-  maxSpendBps: number;       // скидка танга — не больше этой доли цены, bps (3000 = 30%)
+  feeFixed: number;          // сервисный сбор заказа, дирамы (100 = 1 TJS); 0 = без сбора
+  feeBps: number;            // плюс доля от цены, bps (100 = 1%), округление вверх
   checkin: number[];         // награда за 1…7-й день серии входов
   referrerReward: number;    // пригласившему, когда друг сделал первый заказ
   inviteeReward: number;     // приглашённому за первый заказ
@@ -29,7 +31,7 @@ export type CoinSettings = {
   leaderPrizes: number[];    // приз танга за 1–3 место в таблице приглашений месяца (выплата 1-го числа)
 };
 export const defaultCoins: CoinSettings = {
-  enabled: true, cashbackBps: 200, maxSpendBps: 3000, checkin: [2, 2, 3, 3, 4, 5, 30],
+  enabled: true, cashbackBps: 200, feeFixed: 100, feeBps: 0, checkin: [2, 2, 3, 3, 4, 5, 30],
   referrerReward: 300, inviteeReward: 100, referralMinOrder: 1000, reviewReward: 20, expireDays: 180, leaderPrizes: [1000, 500, 250],
 };
 const int = (v: unknown, min: number, max: number) => Number.isSafeInteger(v) && (v as number) >= min && (v as number) <= max;
@@ -40,20 +42,20 @@ export async function getCoinSettings(q: Db | Tx): Promise<CoinSettings> {
 }
 /** Допустимые значения (те же показывает форма в админке). */
 export const coinLimits = {
-  cashbackBps: [0, 2000], maxSpendBps: [0, 9000], checkin: [0, 10_000], referrerReward: [0, 100_000], inviteeReward: [0, 100_000],
+  cashbackBps: [0, 2000], feeFixed: [0, 100_000], feeBps: [0, 1000], checkin: [0, 10_000], referrerReward: [0, 100_000], inviteeReward: [0, 100_000],
   referralMinOrder: [0, 10_000_000], reviewReward: [0, 10_000], expireDays: [1, 3650], leaderPrizes: [0, 1_000_000],
 } as const;
 export async function saveCoinSettings(db: Db, v: Record<string, unknown>): Promise<CoinSettings> {
   // Ошибка называет поле — админ сразу видит, что поправить.
   const bad = (field: string) => { throw new AppError(400, 'coin_settings', { field, limits: (coinLimits as Record<string, readonly number[]>)[field] ?? null }); };
   if (typeof v.enabled !== 'boolean') bad('enabled');
-  for (const k of ['cashbackBps', 'maxSpendBps', 'referrerReward', 'inviteeReward', 'referralMinOrder', 'reviewReward', 'expireDays'] as const) {
+  for (const k of ['cashbackBps', 'feeFixed', 'feeBps', 'referrerReward', 'inviteeReward', 'referralMinOrder', 'reviewReward', 'expireDays'] as const) {
     if (!int(v[k], coinLimits[k][0], coinLimits[k][1])) bad(k);
   }
   if (!Array.isArray(v.checkin) || v.checkin.length !== 7 || !v.checkin.every((n) => int(n, ...coinLimits.checkin))) bad('checkin');
   if (v.leaderPrizes !== undefined && (!Array.isArray(v.leaderPrizes) || v.leaderPrizes.length !== 3 || !v.leaderPrizes.every((n) => int(n, ...coinLimits.leaderPrizes)))) bad('leaderPrizes');
   const value: CoinSettings = {
-    enabled: v.enabled as boolean, cashbackBps: v.cashbackBps as number, maxSpendBps: v.maxSpendBps as number, checkin: v.checkin as number[],
+    enabled: v.enabled as boolean, cashbackBps: v.cashbackBps as number, feeFixed: v.feeFixed as number, feeBps: v.feeBps as number, checkin: v.checkin as number[],
     referrerReward: v.referrerReward as number, inviteeReward: v.inviteeReward as number, referralMinOrder: v.referralMinOrder as number,
     reviewReward: v.reviewReward as number, expireDays: v.expireDays as number,
     leaderPrizes: (v.leaderPrizes as number[] | undefined) ?? defaultCoins.leaderPrizes,
@@ -67,27 +69,31 @@ export async function coinBalance(q: Db | Tx, userId: string): Promise<number> {
 }
 const today = `(now() AT TIME ZONE 'Asia/Dushanbe')::date`;
 
-/* ---------- заказы ---------- */
-/** Сколько танга можно списать в заказ с такой ценой и прибылью (без учёта баланса покупателя). */
-export function maxSpend(s: CoinSettings, price: number, profit: number, minProfit: number) {
-  if (!s.enabled) return 0;
-  return Math.max(0, Math.min(Math.floor(price * s.maxSpendBps / 10_000), profit - minProfit, price - 1));
+/* ---------- заказы: сервисный сбор и батарейка ---------- */
+/** Сервисный сбор заказа с такой ценой. Считается всегда (даже если танга выключены — тогда платится деньгами). */
+export function serviceFee(s: CoinSettings, price: number) {
+  return s.feeFixed + Math.ceil(price * s.feeBps / 10_000);
+}
+/** Заряд батарейки: на сколько сборов хватит танга (по фиксированной части сбора). */
+export function batteryCharges(s: CoinSettings, coins: number) {
+  return s.enabled && s.feeFixed > 0 ? Math.floor(Math.max(0, coins) / s.feeFixed) : 0;
 }
 
-/** Проверка скидки танга внутри транзакции заказа (пользователь уже заблокирован). */
-export async function coinDiscount(client: Tx, userId: string, requested: unknown, price: number, profit: number): Promise<number> {
-  if (requested === undefined || requested === null || requested === 0) return 0;
-  if (!int(requested, 1, 100_000_000)) throw new AppError(400, 'coins');
-  const [s, pricing, have] = await Promise.all([getCoinSettings(client), getPricing(client), coinBalance(client, userId)]);
-  const max = Math.min(maxSpend(s, price, profit, pricing.minProfit), have);
-  if ((requested as number) > max) throw new AppError(409, 'coins', { max });
-  return requested as number;
+/**
+ * Сколько танга списать за сбор в этом заказе (пользователь уже заблокирован). Только всё или ничего:
+ * хватает на весь сбор — платим батарейкой, иначе 409 и человек видит, что сбор будет деньгами.
+ */
+export async function feeFromCoins(client: Tx, userId: string, wanted: unknown, fee: number): Promise<number> {
+  if (wanted !== true || fee <= 0) return 0;
+  const [s, have] = await Promise.all([getCoinSettings(client), coinBalance(client, userId)]);
+  if (!s.enabled || have < fee) throw new AppError(409, 'coins', { need: fee, have });
+  return fee;
 }
 export async function spendOnOrder(client: Tx, userId: string, orderId: number, coins: number) {
   if (coins > 0) await client.query("INSERT INTO coin_ledger (user_id, amount, kind, ref) VALUES ($1,$2,'spend',$3)", [userId, -coins, String(orderId)]);
 }
 
-type OrderRow = { id: number; user_id: string; price: number; coins: number };
+type OrderRow = { id: number; user_id: string; price: number; coins: number; fee_coins: number };
 /** Заказ выполнен: кешбэк с оплаченной деньгами части; первый заказ приглашённого — награда обоим. Вызывается внутри setOrderStatus. */
 export async function onOrderDone(client: Tx, order: OrderRow): Promise<{ referrer?: string; referrerReward?: number; inviteeReward?: number; cashback: number }> {
   const s = await getCoinSettings(client);
@@ -105,9 +111,10 @@ export async function onOrderDone(client: Tx, order: OrderRow): Promise<{ referr
   const r2 = s.inviteeReward > 0 ? await client.query("INSERT INTO coin_ledger (user_id, amount, kind, ref) VALUES ($1,$2,'invite_bonus',$3) ON CONFLICT DO NOTHING", [order.user_id, s.inviteeReward, order.user_id]) : { rowCount: 0 };
   return { cashback, referrer: r1.rowCount ? referrer : undefined, referrerReward: r1.rowCount ? s.referrerReward : 0, inviteeReward: r2.rowCount ? s.inviteeReward : 0 };
 }
-/** Заказ отменён: списанные танга возвращаются (ровно один раз). */
+/** Заказ отменён: списанные танга (сбор батарейкой или старая скидка) возвращаются ровно один раз. */
 export async function onOrderCancelled(client: Tx, order: OrderRow) {
-  if (order.coins > 0) await client.query("INSERT INTO coin_ledger (user_id, amount, kind, ref) VALUES ($1,$2,'refund',$3) ON CONFLICT DO NOTHING", [order.user_id, order.coins, String(order.id)]);
+  const back = order.coins + order.fee_coins;
+  if (back > 0) await client.query("INSERT INTO coin_ledger (user_id, amount, kind, ref) VALUES ($1,$2,'refund',$3) ON CONFLICT DO NOTHING", [order.user_id, back, String(order.id)]);
 }
 
 /* ---------- ежедневный вход ---------- */
@@ -184,7 +191,8 @@ export async function coinsOverview(db: Db, userId: string) {
   const expiresAt = bal > 0 && lastMove.rows[0].at ? new Date(new Date(lastMove.rows[0].at).getTime() + s.expireDays * 86_400_000).toISOString() : null;
   return {
     balance: bal, enabled: s.enabled, expiresAt,
-    rules: { cashbackBps: s.cashbackBps, maxSpendBps: s.maxSpendBps, referrerReward: s.referrerReward, inviteeReward: s.inviteeReward, referralMinOrder: s.referralMinOrder, reviewReward: s.reviewReward, expireDays: s.expireDays },
+    charges: batteryCharges(s, bal),
+    rules: { cashbackBps: s.cashbackBps, feeFixed: s.feeFixed, feeBps: s.feeBps, referrerReward: s.referrerReward, inviteeReward: s.inviteeReward, referralMinOrder: s.referralMinOrder, reviewReward: s.reviewReward, expireDays: s.expireDays },
     checkin: { done: row.day === row.today, streak, rewards: s.checkin },
     referral: { code: 'ref_' + userId, ...invited.rows[0] },
     tasks: tasks.rows, history: history.rows,

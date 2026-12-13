@@ -111,37 +111,59 @@ test('журнал нельзя изменить даже напрямую в б
   await assert.rejects(h.db.query('DELETE FROM ledger'));
 });
 
-/* ---------- танга: скидка, возврат, кешбэк ---------- */
-test('танга: скидка не ниже минимальной прибыли, деньгами списывается остаток, отмена возвращает и деньги, и танга', async () => {
-  const user = await h.login('1301');
-  const admin = await h.login(ADMIN);
-  const id = await topUp(user, 50000);
-  await admin(`/admin/topups/${id}/review`, 'POST', { decision: 'approved' });
-  await admin('/admin/users/1301/coins', 'POST', { amount: 100000, note: 'тест', requestKey: h.key() });
-  const price = (await user('/catalog')).body.stars.packages.find((p: { units: number }) => p.units === 100).price;
-  const { max } = (await user('/coins/max', 'POST', { kind: 'stars', units: 100 })).body;
-  assert.ok(max > 0 && max <= Math.floor(price * 0.3), 'не больше 30% цены');
+/* ---------- танга: батарейка оплачивает только сервисный сбор ---------- */
+test('батарейка: цена товара всегда деньгами, сбор — деньгами или танга целиком; отмена возвращает и то и другое один раз', async () => {
+  const { saveCoinSettings, getCoinSettings } = await import('../server/coins.ts');
+  const before = await getCoinSettings(h.db);
+  await saveCoinSettings(h.db, { ...before, feeFixed: 150, feeBps: 100 });   // 1,50 TJS + 1% от цены
+  try {
+    const user = await h.login('1301');
+    const admin = await h.login(ADMIN);
+    const id = await topUp(user, 50000);
+    await admin(`/admin/topups/${id}/review`, 'POST', { decision: 'approved' });
+    const price = (await user('/catalog')).body.stars.packages.find((p: { units: number }) => p.units === 100).price;
+    const fee = 150 + Math.ceil(price / 100);
+    const base = { kind: 'stars', units: 100, recipient: '@coins_test', expectedPrice: price };
 
-  const tooMuch = await user('/orders', 'POST', { kind: 'stars', units: 100, recipient: '@coins_test', requestKey: h.key(), expectedPrice: price, coins: max + 1 });
-  assert.equal(tooMuch.status, 409);
-  assert.equal(tooMuch.body.error, 'coins');
-  assert.equal((await user('/me')).body.balance, 50000, 'при ошибке ничего не списано');
+    // Клиент не показал сбор — заказ не создаётся, сервер называет сбор.
+    const blind = await user('/orders', 'POST', { ...base, requestKey: h.key() });
+    assert.equal(blind.status, 409);
+    assert.equal(blind.body.fee, fee);
+    // Танга нет — батарейкой нельзя, ничего не списано.
+    const empty = await user('/orders', 'POST', { ...base, requestKey: h.key(), expectedFee: fee, feeCoins: true });
+    assert.equal(empty.status, 409);
+    assert.equal(empty.body.error, 'coins');
+    assert.equal((await user('/me')).body.balance, 50000, 'при ошибке ничего не списано');
+    // Старое поле скидки игнорируется: цену танга больше не уменьшают.
+    const cash = (await user('/orders', 'POST', { ...base, requestKey: h.key(), expectedFee: fee, coins: 999 })).body.order;
+    assert.equal(cash.coins, 0);
+    assert.equal(cash.fee, fee);
+    assert.equal(cash.fee_coins, 0);
+    assert.equal((await user('/me')).body.balance, 50000 - price - fee, 'сбор деньгами');
 
-  const key = h.key();
-  const orders = await Promise.all(Array.from({ length: 5 }, () => user('/orders', 'POST', { kind: 'stars', units: 100, recipient: '@coins_test', requestKey: key, expectedPrice: price, coins: max })));
-  assert.equal(new Set(orders.map((o) => o.body.order.id)).size, 1, 'один заказ на один ключ');
-  const order = orders[0].body.order;
-  assert.equal(order.coins, max);
-  const me = (await user('/me')).body;
-  assert.equal(me.balance, 50000 - (price - max), 'деньгами — цена минус танга');
-  assert.equal(me.coins, 100000 - max);
-  const row = (await h.db.query('SELECT profit FROM orders WHERE id=$1', [order.id])).rows[0];
-  assert.ok(row.profit >= 100, 'прибыль не ниже minProfit');
+    await admin('/admin/users/1301/coins', 'POST', { amount: fee * 2 + 5, note: 'тест', requestKey: h.key() });
+    assert.equal((await user('/me')).body.charges, 2, 'заряд — по фиксированной части сбора');
+    const key = h.key();
+    const orders = await Promise.all(Array.from({ length: 5 }, () => user('/orders', 'POST', { ...base, requestKey: key, expectedFee: fee, feeCoins: true })));
+    assert.equal(new Set(orders.map((o) => o.body.order.id)).size, 1, 'один заказ на один ключ');
+    const order = orders[0].body.order;
+    assert.equal(order.fee_coins, fee);
+    let me = (await user('/me')).body;
+    assert.equal(me.balance, 50000 - price - fee - price, 'цена товара — деньгами, сбор — батарейкой');
+    assert.equal(me.coins, fee + 5);
+    const row = (await h.db.query('SELECT profit FROM orders WHERE id=$1', [order.id])).rows[0];
+    assert.ok(row.profit >= 100, 'прибыль не ниже minProfit и без сбора');
 
-  await Promise.all(Array.from({ length: 4 }, () => admin(`/admin/orders/${order.id}/status`, 'POST', { status: 'cancelled', reason: 'test' })));
-  const after = (await user('/me')).body;
-  assert.equal(after.balance, 50000, 'деньги вернулись ровно один раз');
-  assert.equal(after.coins, 100000, 'танга вернулись ровно один раз');
+    await Promise.all(Array.from({ length: 4 }, () => admin(`/admin/orders/${order.id}/status`, 'POST', { status: 'cancelled', reason: 'test' })));
+    await admin(`/admin/orders/${cash.id}/status`, 'POST', { status: 'cancelled', reason: 'test' });
+    me = (await user('/me')).body;
+    assert.equal(me.balance, 50000, 'деньги (цена + сбор) вернулись ровно один раз');
+    assert.equal(me.coins, fee * 2 + 5, 'танга сбора вернулись ровно один раз');
+    // Сбор можно оплатить батарейкой, только если её не меньше сбора — частичной оплаты нет.
+    await assert.rejects(h.db.query('UPDATE orders SET fee_coins = 1 WHERE id=$1', [cash.id]), /fee_coins|check/i);
+  } finally {
+    await saveCoinSettings(h.db, before);
+  }
 });
 
 test('танга: кешбэк 2% с оплаченной деньгами части — один раз; друг получает награду за первый заказ', async () => {

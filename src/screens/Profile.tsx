@@ -1,3 +1,4 @@
+import { InstallRow } from './Install';
 import type { Lang } from '../i18n';
 import { tjs } from '../lib/format';
 import { openLink } from '../lib/telegram';
@@ -40,6 +41,7 @@ export function Profile({ theme, setTheme, setLang, decor, setDecor }: { theme: 
     <Group header={t.appSettings}>
       <Row icon={<Tile icon="star" tone="indigo" />} title={t.splash} sub={t.splashHint} trailing={<Switch label={t.splash} checked={splash} onChange={(v) => { splashPrefs.setEnabled(v); setSplash(v); }} />} />
       {splash && <Row icon={<Tile icon="sparkles" tone="blue" />} title={t.splashSound} trailing={<Switch label={t.splashSound} checked={sound} onChange={(v) => { splashPrefs.setSound(v); setSound(v); }} />} />}
+      <InstallRow />
       {me.app.season !== 'default' && <Row icon={<Tile icon="sparkles" tone="indigo" />} title={t.effects} trailing={<Switch label={t.effects} checked={decor} onChange={setDecor} />} />}
     </Group>
     <Group>

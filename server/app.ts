@@ -11,7 +11,7 @@ import type { Membership } from './membership.ts';
 import { initSecretBox } from './secretbox.ts';
 import {
   adjustCoins, adminGiveaways, adminTasks, cancelGiveaway, checkin, claimTask, coinBalance, coinStats, coinsOverview, createGiveaway, drawGiveaway,
-  getCoinSettings, getGiveaway, joinGiveaway, leaderboard, listGiveaways, maxSpend, reviewReward, saveCoinSettings, saveTask, setReferrer,
+  getCoinSettings, getGiveaway, joinGiveaway, leaderboard, listGiveaways, batteryCharges, reviewReward, saveCoinSettings, saveTask, setReferrer,
 } from './coins.ts';
 import { loadShedder, lruCache, semaphore } from './guard.ts';
 import { audienceSize, createBroadcast, listBroadcasts, stopBroadcast, validate as validateBroadcast } from './broadcast.ts';
@@ -30,7 +30,7 @@ import {
 /** Версия правил. Подняли — все покупатели примут их заново перед следующей покупкой. */
 export const TERMS_VERSION = 1;
 import { getRateSettings, refreshRate, saveRateSettings } from './rates.ts';
-import { adminCatalog, archiveProduct, previewPrice, saveCategory, productQuote, saveProduct, shop, shopProduct } from './catalog.ts';
+import { adminCatalog, archiveProduct, previewPrice, saveCategory, saveProduct, shop, shopProduct } from './catalog.ts';
 
 declare module 'express-serve-static-core' { interface Request { userId: string; isAdmin: boolean } }
 
@@ -252,7 +252,7 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
       db.query("SELECT id FROM orders WHERE user_id=$1 AND fix_requested_at IS NOT NULL AND fix_submitted_at IS NULL AND status IN ('paid','processing') ORDER BY id LIMIT 1", [req.userId])]);
     const channel = membership && !req.isAdmin ? s.requiredChannel : '';
     const subscription = { channel, ok: channel ? await membership!.check(req.userId, channel) : true };
-    res.json({ user, balance: bal, coins, coinsEnabled: coinRules.enabled, fixOrder: fix.rows[0]?.id ?? null, isAdmin: req.isAdmin, openTopup: open, support: pricing.support, supportUnread: unread.rows[0].n, botUsername: botUsername(),
+    res.json({ user, balance: bal, coins, coinsEnabled: coinRules.enabled, fee: { fixed: coinRules.feeFixed, bps: coinRules.feeBps }, charges: batteryCharges(coinRules, coins), fixOrder: fix.rows[0]?.id ?? null, isAdmin: req.isAdmin, openTopup: open, support: pricing.support, supportUnread: unread.rows[0].n, botUsername: botUsername(),
       pendingReview: review, subscription, termsVersion: TERMS_VERSION, needsTerms: !req.isAdmin && user.terms_version < TERMS_VERSION,
       app: { season: s.season, effects: s.effects, maintenance: s.maintenance, maintenanceText: s.maintenanceText, supportGreeting: s.supportGreeting, contacts: s.contacts, requiredChannel: s.requiredChannel, seller: s.seller } });
   }));
@@ -397,20 +397,6 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
   const coinActs = limiter(30 * k, 60_000);
   app.get('/api/coins', route(async (req, res) => { res.json(await coinsOverview(db, req.userId)); }));
   app.get('/api/coins/leaderboard', route(async (req, res) => { res.json(await leaderboard(db, req.userId)); }));
-  /** Сколько танга можно списать в заказ: сервер считает по своей цене и прибыли, клиенту — только итог. */
-  app.post('/api/coins/max', route(async (req, res) => {
-    const pricing = await getPricing(db);
-    let price = 0, profit = 0;
-    if (req.body?.kind === 'product') {
-      ({ price, profit } = await productQuote(db, Number.isSafeInteger(req.body?.productId) ? req.body.productId : 0));
-    } else {
-      const q = Number.isSafeInteger(req.body?.units) ? quote(pricing, req.body?.kind as Kind, req.body.units) : null;
-      if (!q) throw new AppError(400, 'units');
-      price = q.price; profit = q.profit;
-    }
-    const [s, have] = await Promise.all([getCoinSettings(db), coinBalance(db, req.userId)]);
-    res.json({ max: Math.min(maxSpend(s, price, profit, pricing.minProfit), have), balance: have });
-  }));
   app.post('/api/coins/checkin', route(async (req, res) => {
     coinActs.hit(req.userId);
     await requireSubscription(req);
@@ -552,10 +538,10 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
       db.query(`SELECT
                   (SELECT COUNT(*)::int FROM users) AS users,
                   (SELECT COUNT(*)::int FROM users WHERE created_at > now() - interval '1 day') AS users_day,
-                  (SELECT COALESCE(SUM(price - coins),0)::int FROM orders WHERE status='done') AS revenue,
+                  (SELECT COALESCE(SUM(price - coins + fee - fee_coins),0)::int FROM orders WHERE status='done') AS revenue,
                   (SELECT COALESCE(SUM(profit),0)::int FROM orders WHERE status='done') AS profit,
                   (SELECT COALESCE(SUM(amount),0)::int FROM ledger) AS balances,
-                  (SELECT COALESCE(SUM(price - coins),0)::int FROM orders WHERE status='done' AND updated_at > now() - interval '1 day') AS revenue_day,
+                  (SELECT COALESCE(SUM(price - coins + fee - fee_coins),0)::int FROM orders WHERE status='done' AND updated_at > now() - interval '1 day') AS revenue_day,
                   (SELECT COUNT(*)::int FROM topups WHERE status='pending') AS pending_topups,
                   (SELECT COUNT(*)::int FROM orders WHERE status IN ('paid','processing')) AS open_orders,
                   (SELECT COUNT(*)::int FROM support_tickets WHERE status='open' AND unread_admin > 0) AS unread_chats`),
