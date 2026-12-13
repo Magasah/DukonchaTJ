@@ -4,6 +4,7 @@ import { Icon, type IconName } from './Icon';
 import type { Dict, Lang } from '../i18n';
 import { ApiError } from '../lib/api';
 import { haptic } from '../lib/telegram';
+import { navBack } from '../lib/hooks';
 export { Icon };
 
 /* ---------- контекст приложения ---------- */
@@ -37,7 +38,7 @@ export function Screen({ title, children, back, tabs = true, action, className }
   const { t } = useApp();
   const showBack = back !== undefined && !window.Telegram?.WebApp?.initData;
   return <main className={'screen' + (tabs ? '' : ' no-tabs') + (className ? ' ' + className : '')}>
-    {showBack && <a className="back-link" href={'#/' + back}><Icon name="back" />{t.back}</a>}
+    {showBack && <a className="back-link" href={'#/' + back} onClick={(e) => { e.preventDefault(); navBack(back!); }}><Icon name="back" />{t.back}</a>}
     {(title || action) && <div className="screen-head">{title && <h1 className="t-large">{title}</h1>}{action}</div>}
     {children}
   </main>;

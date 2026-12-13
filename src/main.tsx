@@ -4,8 +4,8 @@ import './styles/tokens.css';
 import './styles/components.css';
 import { dictionaries, type Lang } from './i18n';
 import { api } from './lib/api';
-import { go, useKeyboardFlag, useOnResume, useRoute } from './lib/hooks';
-import { initTelegram, normalizeLaunchUrl, paintChrome, tg } from './lib/telegram';
+import { navBack, restoreScroll, useKeyboardFlag, useOnResume, useRoute } from './lib/hooks';
+import { haptic, initTelegram, normalizeLaunchUrl, paintChrome, tg } from './lib/telegram';
 import { AppContext, Button, ErrorState, Icon, Skeleton, TabBar, useToastState, type AppConfig, type Banner, type Me } from './ui';
 import { SeasonEffects } from './ui/Decor';
 import { CatalogScreen, CategoryScreen, ProductScreen } from './screens/Catalog';
@@ -104,14 +104,14 @@ function App() {
   const isTab = tabs.has(first) && !second;
   const backTo = first === 'order' ? 'orders' : first === 'wallet' ? 'wallet' : first === 'giveaway' ? 'giveaways' : first === 'giveaways' || first === 'leaders' ? 'coins'
     : first === 'admin' ? (!second ? 'profile' : second === 'chat' ? 'admin/chats' : second === 'user' ? 'admin/users' : second === 'category' ? 'admin/catalog'
-      : second === 'product' ? 'admin/category/' + (route.params.get('cat') ?? '') : 'admin') : first === 'p' ? '' : '';
+      : second === 'product' ? 'admin/category/' + (route.params.get('cat') ?? '') : 'admin') : first === 'c' ? 'catalog' : '';
   useEffect(() => {
     if (!tg?.isVersionAtLeast('6.1')) return;
-    const back = () => (first === 'p' && history.length > 1 ? history.back() : go(backTo, true));
+    const back = () => { haptic.tap(); navBack(backTo); };
     if (isTab) tg.BackButton.hide(); else { tg.BackButton.show(); tg.BackButton.onClick(back); }
     return () => tg!.BackButton.offClick(back);
   }, [isTab, backTo]);
-  useEffect(() => { window.scrollTo(0, 0); }, [first, second]);
+  useEffect(() => { restoreScroll(); }, [route.parts.join('/')]);   // eslint-disable-line react-hooks/exhaustive-deps
 
   const season = me?.app.season ?? config?.season ?? 'default';
   useEffect(() => { document.documentElement.dataset.season = season; }, [season]);

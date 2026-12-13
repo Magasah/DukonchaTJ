@@ -117,8 +117,52 @@ export function useRoute() {
 }
 export function go(to: string, replace = false) {
   const hash = '#/' + to.replace(/^\/+/, '');
-  if (replace) { history.replaceState(null, '', hash); window.dispatchEvent(new HashChangeEvent('hashchange')); }
+  if (replace) { history.replaceState({ dk: depth() }, '', hash); window.dispatchEvent(new HashChangeEvent('hashchange')); }
   else location.hash = hash;
+}
+
+/* ---------- «Назад» по настоящей истории ----------
+ * Каждая запись истории внутри приложения помечается глубиной { dk: N }. Переход по ссылке → N+1, замена → та же N.
+ * «Назад» (кнопка Telegram, жест Android, ссылка вне Telegram): если в приложении есть куда вернуться — history.back(),
+ * то есть ровно на экран, откуда пришли (каталог, категория, товар). Если открыли сразу по ссылке — на запасной экран.
+ * Позиция прокрутки каждого экрана запоминается и возвращается при «Назад».
+ */
+const depth = (): number => (history.state && typeof history.state.dk === 'number' ? history.state.dk : 0);
+let lastDepth = 0;
+let wentBack = false;
+const scrolls = new Map<string, number>();
+if (typeof window !== 'undefined') {
+  if (!history.state || typeof history.state.dk !== 'number') history.replaceState({ dk: 0 }, '', location.href);
+  lastDepth = depth();
+  window.addEventListener('hashchange', () => {
+    // Новая запись (ссылка, location.hash) приходит без состояния — даём ей следующую глубину.
+    if (!history.state || typeof history.state.dk !== 'number') history.replaceState({ dk: lastDepth + 1 }, '', location.href);
+    const d = depth();
+    wentBack = d < lastDepth;
+    lastDepth = d;
+  }, true);   // capture: раньше, чем экраны прочитают маршрут
+  let raf = 0;
+  window.addEventListener('scroll', () => {
+    cancelAnimationFrame(raf);
+    raf = requestAnimationFrame(() => scrolls.set(location.hash, window.scrollY));
+  }, { passive: true });
+}
+/** Вернуться на предыдущий экран приложения или, если его нет, на запасной. */
+export function navBack(fallback: string) {
+  if (depth() > 0) history.back();
+  else go(fallback, true);
+}
+/** После смены экрана: при «Назад» — прежняя прокрутка (дожидаемся, пока экран дорисуется), иначе — наверх. */
+export function restoreScroll() {
+  const y = wentBack ? scrolls.get(location.hash) ?? 0 : 0;
+  wentBack = false;
+  if (!y) { window.scrollTo(0, 0); return; }
+  let tries = 0;
+  const step = () => {
+    window.scrollTo(0, y);
+    if (Math.abs(window.scrollY - y) > 2 && ++tries < 20) requestAnimationFrame(step);   // данные из кеша могут прийти кадром позже
+  };
+  requestAnimationFrame(step);
 }
 
 /* ---------- клавиатура: прячем таббар, когда открыта ---------- */

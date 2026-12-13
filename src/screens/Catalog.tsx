@@ -276,12 +276,12 @@ export function CategoryScreen({ id }: { id: string }) {
   const { t } = useApp();
   const shop = useShop();
   const title = useTitle();
-  if (shop.error && !shop.data) return <Screen back="" tabs={false}><ErrorState error={shop.error} retry={shop.reload} /></Screen>;
-  if (!shop.data) return <Screen back="" tabs={false}><Skeleton height={80} /><Skeleton height={400} /></Screen>;
+  if (shop.error && !shop.data) return <Screen back="catalog" tabs={false}><ErrorState error={shop.error} retry={shop.reload} /></Screen>;
+  if (!shop.data) return <Screen back="catalog" tabs={false}><Skeleton height={80} /><Skeleton height={400} /></Screen>;
   const cat = shop.data.categories.find((c) => c.id === id);
   const items = shop.data.products.filter((p) => p.category_id === id);
-  if (!cat) return <Screen back="" tabs={false}><Empty icon="bag" title={t.catalogEmpty} /></Screen>;
-  return <Screen back="" tabs={false}>
+  if (!cat) return <Screen back="catalog" tabs={false}><Empty icon="bag" title={t.catalogEmpty} /></Screen>;
+  return <Screen back="catalog" tabs={false}>
     <div className="cat-head">
       <img src={cat.icon} alt="" />
       <div><h1 className="t-title">{title(cat)}</h1><span className="t-sub">{title({ title: cat.subtitle, title_tj: cat.subtitle_tj })}</span></div>
