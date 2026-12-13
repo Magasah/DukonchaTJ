@@ -2,7 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from '
 import { fill } from '../i18n';
 import { num, rub, tjs } from '../lib/format';
 import { useQuery, useStored } from '../lib/hooks';
-import { haptic } from '../lib/telegram';
+import { haptic, openLink } from '../lib/telegram';
 import { Button, Card, Empty, ErrorState, Field, Group, Icon, Row, Screen, Sheet, Skeleton, useApp } from '../ui';
 import { Lightbox } from '../ui/Lightbox';
 import { Checkout } from './Checkout';
@@ -351,11 +351,18 @@ function PackagesBuy({ cat, items, grouped }: { cat: Category; items: ShopItem[]
 type ProductFull = Omit<ShopItem, 'image' | 'category_id'> & { category: Category; description: string; description_tj: string; images: string[] };
 
 /** Простой безопасный формат описания: абзацы, **жирный**, строки «•/-». Без HTML. */
+/** Ссылки https:// в описании — нажимаются и открываются через Telegram (Mini App остаётся открытым). Другие схемы — просто текст. */
+function linkify(text: string) {
+  return text.split(/(https:\/\/[^\s<>"']+)/g).map((part, k) => k % 2
+    ? <a key={k} className="rich-link" href={part} onClick={(e) => { e.preventDefault(); haptic.tap(); openLink(part); }}>{part.replace(/^https:\/\/(www\.)?/, '').replace(/^(docs\.google\.com)\/.*/, '$1 — открыть инструкцию').slice(0, 60)}</a>
+    : part);
+}
+
 function Rich({ text }: { text: string }) {
   return <div className="rich">{text.split('\n').map((line, i) => {
     if (!line.trim()) return <br key={i} />;
     const parts = line.replace(/^\s*[-•]\s*/, '• ').split(/\*\*(.+?)\*\*/g);
-    return <p key={i}>{parts.map((part, j) => j % 2 ? <b key={j}>{part}</b> : <Fragment key={j}>{part}</Fragment>)}</p>;
+    return <p key={i}>{parts.map((part, j) => j % 2 ? <b key={j}>{part}</b> : <Fragment key={j}>{linkify(part)}</Fragment>)}</p>;
   })}</div>;
 }
 
