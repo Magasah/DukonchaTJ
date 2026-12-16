@@ -81,3 +81,15 @@ test('проверка подписки: сетевой сбой повторя�
   assert.equal(alerts.length, 1);
   assert.match(alerts[0], /админом канала/);
 });
+
+test('проверка подписки: PARTICIPANT_ID_INVALID — просто «не подписан», без тревоги админу', async () => {
+  const { createMembership } = await import('../server/membership.ts');
+  const alerts: string[] = [];
+  const unknown = createMembership(h.db, async () => {
+    throw Object.assign(new Error("Call to 'getChatMember' failed! (400: Bad Request: PARTICIPANT_ID_INVALID)"),
+      { name: 'GrammyError', error_code: 400, description: 'Bad Request: PARTICIPANT_ID_INVALID' });
+  }, (m) => alerts.push(m));
+  for (let i = 0; i < 3; i++) assert.equal(await unknown.isMember('DukonchaTJ', '1'), false);
+  assert.equal(await unknown.check('1', 'DukonchaTJ', true), false, 'экран подписки покажется, а не пропустит без проверки');
+  assert.equal(alerts.length, 0);
+});

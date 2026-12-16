@@ -19,8 +19,11 @@ const TRUST_NO_MS = 15_000;         // не подписан — смотрим 
  * Ошибка Telegram: сетевой сбой (временно, повторяем) или настройка (бот не админ канала — сообщаем админу).
  * grammY: HttpError — сеть/таймаут, GrammyError — ответ Telegram с error_code.
  */
-function kind(error: unknown): 'network' | 'setup' {
-  const e = error as { name?: string; error_code?: number; message?: string };
+function kind(error: unknown): 'network' | 'setup' | 'user' {
+  const e = error as { name?: string; error_code?: number; message?: string; description?: string };
+  // Telegram не знает этого человека в канале: он ни разу не был участником, аккаунт удалён или скрыт.
+  // Это не поломка настройки, а просто «не подписан» — админа не будим.
+  if (e?.error_code === 400 && /PARTICIPANT_ID_INVALID|USER_ID_INVALID|user not found|member not found|PEER_ID_INVALID/i.test(`${e.description ?? ''} ${e.message ?? ''}`)) return 'user';
   if (e?.name === 'GrammyError' || typeof e?.error_code === 'number') return 'setup';
   return 'network';
 }
@@ -36,6 +39,7 @@ export function createMembership(db: Db, lookup: ChatMemberLookup | null, onErro
           new Promise<never>((_, reject) => setTimeout(() => reject(Object.assign(new Error('timeout 5s'), { name: 'HttpError' })), 5000).unref?.())]);
         return MEMBER.has(m.status) || (m.status === 'restricted' && m.is_member === true);
       } catch (error) {
+        if (kind(error) === 'user') return false;
         if (attempt === 0 && kind(error) === 'network') { await new Promise((r) => setTimeout(r, 400)); continue; }
         throw error;
       }
