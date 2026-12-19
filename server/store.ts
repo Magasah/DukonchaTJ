@@ -290,8 +290,13 @@ export async function setOrderStatus(db: Db, orderId: number, adminId: string, s
     const found = await client.query('SELECT user_id FROM orders WHERE id=$1', [orderId]);
     if (!found.rows[0]) throw new AppError(404, 'missing');
     await lockUser(client, found.rows[0].user_id, true);
-    const order = (await client.query('SELECT * FROM orders WHERE id=$1', [orderId])).rows[0];
+    const order = (await client.query('SELECT * FROM orders WHERE id=$1 FOR UPDATE', [orderId])).rows[0];
     if (order.status === status) return { changed: false, status };
+    if (status === 'cancelled') {
+      // Fragment уже оплачен (или перевод в пути) — возврат денег покупателю = двойная потеря. Сначала разберитесь с переводом.
+      const auto = (await client.query("SELECT status FROM fragment_jobs WHERE order_id=$1", [orderId])).rows[0];
+      if (auto && ['paying', 'sent', 'confirmed', 'unknown'].includes(auto.status)) throw new AppError(409, 'autopaid', { auto: auto.status });
+    }
     if (!next[order.status].includes(status)) return { changed: false, status: order.status as string };
     if (status === 'done' && order.category_id && !delivery.trim()) {
       const cat = (await client.query('SELECT delivery FROM categories WHERE id=$1', [order.category_id])).rows[0];

@@ -5,6 +5,8 @@ import { createBot } from './bot.ts';
 import { logNotifier } from './notify.ts';
 import { startRateTimer } from './rates.ts';
 import { startJobs } from './jobs.ts';
+import { createAutoDelivery, type AutoDelivery } from './autodeliver.ts';
+import { createFragmentClient, createTonWallet, tonRubRate } from './fragment.ts';
 
 const config = loadConfig();
 const db = createPool(config.databaseUrl);
@@ -16,11 +18,26 @@ catch (error) {
 }
 
 const bot = config.botToken ? createBot(db, config) : null;
+
+// Автовыдача Fragment — только если в Railway → Variables заданы все три ключа и есть бот (кнопки и тревоги идут в бота).
+let auto: AutoDelivery | null = null;
+const { FRAGMENT_SEED, FRAGMENT_COOKIES, TONAPI_KEY, FRAGMENT_WALLET } = process.env;
+if (bot && FRAGMENT_SEED && FRAGMENT_COOKIES && TONAPI_KEY) {
+  try {
+    const wallet = await createTonWallet(FRAGMENT_SEED, FRAGMENT_WALLET, TONAPI_KEY);
+    auto = createAutoDelivery(db, { fragment: createFragmentClient(FRAGMENT_COOKIES, wallet), wallet, tonRubMicro: tonRubRate(TONAPI_KEY),
+      hooks: bot.autoHooks(), confirmPollMs: 4_000 });
+    bot.setAuto(auto);
+    delete process.env.FRAGMENT_SEED;   // seed больше нигде не нужен — не держим его в окружении процесса
+    console.log(`Автовыдача Fragment включена · кошелёк ${wallet.version} ${wallet.address}`);
+  } catch (error) { console.error('Автовыдача Fragment не запустилась:', (error as Error).message); }
+} else if (FRAGMENT_SEED || FRAGMENT_COOKIES || TONAPI_KEY) console.error('Автовыдача Fragment: нужны все три переменные FRAGMENT_SEED, FRAGMENT_COOKIES, TONAPI_KEY');
 const app = createApp(db, config, bot?.notifier ?? logNotifier, {
   mount: (express) => bot?.mount(express),
   botUsername: () => bot?.username() ?? '',
   membership: bot?.membership,
   avatar: bot?.avatar,   // без бота (разработка) подписка не проверяется
+  auto,
 });
 const server = app.listen(config.port, config.host, () => {
   console.log(`Дӯконча API · http://${config.host}:${config.port} · ${config.production ? 'production' : 'development'}${bot ? '' : ' · без бота'}`);
@@ -54,6 +71,8 @@ async function startBot(attempt = 1): Promise<void> {
 await startBot();
 startRateTimer(db);
 startJobs(db, bot?.alerts ?? null);   // черновики, напоминания админу, отчёт за день
+// Автовыдача: досылка/проверка переводов, очередь «авто» — каждые 30 секунд.
+if (auto) setInterval(() => { auto!.recover().catch((e) => console.error('[auto] recover', (e as Error).message)); }, 30_000).unref();
 
 async function shutdown(signal: string, code = 0) {
   console.log(signal, '→ останавливаюсь');

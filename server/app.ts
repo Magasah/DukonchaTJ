@@ -1,3 +1,4 @@
+import { getAutoSettings, saveAutoSettings, type AutoDelivery } from './autodeliver.ts';
 import compression from 'compression';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { existsSync, readFileSync } from 'node:fs';
@@ -69,10 +70,12 @@ export type AppOptions = {
   membership?: Membership;
   /** Аватарка пользователя через бота (getUserProfilePhotos). */
   avatar?: (userId: string) => Promise<Buffer | null>;
+  /** Автовыдача Stars/Premium через Fragment (есть, только если заданы ключи). */
+  auto?: AutoDelivery | null;
 };
 
 export function createApp(db: Db, config: Config, notifier: Notifier, options: AppOptions = {}) {
-  const { mount: extra, botUsername = () => '', membership, avatar } = options;
+  const { mount: extra, botUsername = () => '', membership, avatar, auto = null } = options;
   initSecretBox(config.sessionSecret);
   const app = express();
   const k = config.rateLimitScale;
@@ -310,7 +313,8 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
     await requireTerms(req);
     await requireSubscription(req);
     const { order, replay } = await createOrder(db, req.userId, { ...req.body, requestKey: requestKey(req.body?.requestKey) });
-    if (!replay) safe(notifier.orderCreated(order.id));
+    // сначала карточка админам, потом цена у Fragment — кнопка «⚡ Оплатить» появится в той же карточке
+    if (!replay) safe(notifier.orderCreated(order.id).then(() => auto?.onOrder(order.id)));
     res.status(replay ? 200 : 201).json({ order, balance: await balance(db, req.userId) });
   }));
 
@@ -571,6 +575,27 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
       typeof delivery === 'string' ? delivery.trim() : '');
     if (result.changed) safe(notifier.orderUpdated(intId(req)));
     res.json(result);
+  }));
+
+  // Автовыдача Fragment: состояние кошелька, режимы, лимиты, ручные действия (как кнопки в боте).
+  app.get('/api/admin/auto', route(async (_req, res) => {
+    if (!auto) { res.json({ enabled: false, settings: await getAutoSettings(db), jobs: [] }); return; }
+    res.json(await auto.status());
+  }));
+  app.put('/api/admin/auto/settings', route(async (req, res) => { res.json(await saveAutoSettings(db, req.body)); }));
+  app.post('/api/admin/auto/check', route(async (_req, res) => {
+    if (!auto) throw new AppError(400, 'auto_off');
+    res.json(await auto.checkLogin());
+  }));
+  app.post('/api/admin/auto/:id/:action', route(async (req, res) => {
+    if (!auto) throw new AppError(400, 'auto_off');
+    const id = intId(req);
+    const action = req.params.action;
+    if (action === 'pay') res.json(await auto.pay(id, req.userId) ?? { status: 'busy' });
+    else if (action === 'manual') { await auto.toManual(id); res.json({ ok: true }); }
+    else if (action === 'retry') { await auto.retry(id); res.json({ ok: true }); }
+    else if (action === 'check') res.json({ status: await auto.checkSent(id) });
+    else throw new AppError(404, 'missing');
   }));
 
   // «Данные неверные»: покупатель получает просьбу прислать заново (в боте и в заказе). 24 часа без ответа — отмена с возвратом.

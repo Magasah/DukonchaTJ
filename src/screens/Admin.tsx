@@ -1,4 +1,5 @@
 import { StorageAdmin } from './AdminStorage';
+import { AutoAdmin } from './AdminAuto';
 import { useEffect, useState } from 'react';
 import { api, imageUrl } from '../lib/api';
 import { date, num, tjs } from '../lib/format';
@@ -24,7 +25,7 @@ const cancelReasons = ['Временно нет в наличии', 'Невер�
 const titles: Record<string, string> = {
   receipts: 'Чеки', orders: 'Заказы', chats: 'Чаты поддержки', chat: 'Чат', users: 'Пользователи', user: 'Профиль',
   banners: 'Баннеры и реклама', prices: 'Цены', methods: 'Реквизиты', settings: 'Оформление и режимы',
-  catalog: 'Товары и категории', category: 'Категория', product: 'Товар', reviews: 'Отзывы', security: 'Безопасность', broadcast: 'Рассылка', coins: 'Танга и розыгрыши', storage: 'Хранение данных',
+  catalog: 'Товары и категории', category: 'Категория', product: 'Товар', reviews: 'Отзывы', security: 'Безопасность', broadcast: 'Рассылка', coins: 'Танга и розыгрыши', storage: 'Хранение данных', auto: 'Автовыдача Fragment',
 };
 
 /** Маршруты: admin, admin/receipts, admin/chat/12, admin/user/123… */
@@ -44,7 +45,7 @@ function AdminScreens({ section, id, query }: { section: string; id: string; que
       : section === 'chats' ? <Chats /> : section === 'chat' ? <Chat id={Number(id)} />
       : section === 'users' ? <Users /> : section === 'user' ? <UserProfile id={id} />
       : section === 'banners' ? <BannersAdmin /> : section === 'settings' ? <AppSettingsForm />
-      : section === 'coins' ? <CoinsAdmin /> : section === 'reviews' ? <ReviewsAdmin /> : section === 'security' ? <SecurityAdmin /> : section === 'broadcast' ? <BroadcastAdmin /> : section === 'storage' ? <StorageAdmin />
+      : section === 'coins' ? <CoinsAdmin /> : section === 'reviews' ? <ReviewsAdmin /> : section === 'security' ? <SecurityAdmin /> : section === 'broadcast' ? <BroadcastAdmin /> : section === 'storage' ? <StorageAdmin /> : section === 'auto' ? <AutoAdmin />
       : section === 'catalog' ? <AdminCatalogHome /> : section === 'category' ? <AdminCategory id={id} /> : section === 'product' ? <AdminProduct id={id} categoryId={query.get('cat') ?? ''} />
       : <Empty icon="alert" title="404" />}
   </Screen>;
@@ -70,6 +71,7 @@ function AdminHome() {
       <Row href="#/admin/chats" icon={<Tile icon="chat" tone="indigo" />} title="Чаты поддержки" trailing={<Badge n={s.unread_chats} />} />
       <Row href="#/admin/users" icon={<Tile icon="users" tone="blue" />} title="Пользователи" />
       <Row href="#/admin/reviews" icon={<Tile icon="star" tone="star" />} title="Отзывы" sub="Скрыть, ответить от магазина" />
+      <Row href="#/admin/auto" icon={<Tile icon="star" tone="star" />} title="Автовыдача Fragment" sub="Stars и Premium — бот сам покупает в Fragment" />
       <Row href="#/admin/coins" icon={<Tile img="/brand/tanga/coin.svg" tone="plain" />} title="Танга и розыгрыши" sub="Кешбэк, задания спонсоров, розыгрыши" />
     </Group>
     <Group header="Магазин">

@@ -19,6 +19,7 @@ import { asLang, botLangs, bt, fromTelegram, langName, reasonText, type BotLang 
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
+import { autoJob, fmtTon, type AutoDelivery, type AutoHooks } from './autodeliver.ts';
 
 /** Приветственная анимация (GIF из «Загрузок», сжата в MP4 — Telegram показывает её как гифку). */
 const welcomeFile = fileURLToPath(new URL('../public/brand/welcome.mp4', import.meta.url));
@@ -37,12 +38,14 @@ const cancelReasons: Record<string, string> = {
 const statusText: Record<string, string> = { paid: '🟡 Оплачен, ждёт', processing: '🔵 В работе', done: '✅ Выполнен', cancelled: '❌ Отменён' };
 const kindIcon: Record<string, string> = { stars: '⭐️', premium: '💎', steam: '🎮', product: '🛍' };
 
-export type BotHandle = { notifier: Notifier; membership: Membership; avatar(userId: string): Promise<Buffer | null>; alerts: AdminAlerts; mount(app: Express): void; start(): Promise<void>; stop(): Promise<void>; username(): string };
+export type BotHandle = { notifier: Notifier; membership: Membership; avatar(userId: string): Promise<Buffer | null>; alerts: AdminAlerts; setAuto(auto: AutoDelivery): void; autoHooks(): AutoHooks; mount(app: Express): void; start(): Promise<void>; stop(): Promise<void>; username(): string };
 
 export function createBot(db: Db, config: Config): BotHandle {
   const bot = new Bot(config.botToken);
   const admins = [...config.adminIds];
   const isAdmin = (ctx: Context) => !!ctx.from && config.adminIds.has(String(ctx.from.id));
+  let auto: AutoDelivery | null = null;   // автовыдача Fragment (есть, только если заданы ключи)
+  const alertedAt = new Map<string, number>();
   const webhookSecret = createHash('sha256').update('wh:' + config.sessionSecret).digest('hex').slice(0, 48);
   // Кнопка открывает Mini App сразу на нужном экране (/order/5). Чужой заказ по такой ссылке не откроется: сервер отдаёт только свои.
   const appButton = (text: string, path = '') => new InlineKeyboard().webApp(text, config.publicUrl + '/' + path);
@@ -81,6 +84,8 @@ export function createBot(db: Db, config: Config): BotHandle {
       (o.fix_requested_at IS NOT NULL AND o.fix_submitted_at IS NULL) AS fix_waiting
       FROM orders o JOIN users u ON u.id=o.user_id LEFT JOIN categories c ON c.id=o.category_id WHERE o.id=$1`, [id])).rows[0];
     if (!o) return null;
+    const job = auto && (o.kind === 'stars' || o.kind === 'premium') ? await autoJob(db, o.id) : null;
+    const inFlight = job && ['paying', 'sent'].includes(job.status);
     const recipient = o.kind === 'steam' ? `Логин Steam: <code>${esc(o.recipient)}</code>`
       : o.kind === 'product' ? (o.input_type === 'none' ? 'Выдача: <b>код</b> — ответьте реплаем на это сообщение кодом' : `${esc(o.input_label || 'Получатель')}: <code>${o.input_type === 'tg_username' ? '@' : ''}${esc(o.recipient)}</code>`)
       : `Получатель: <code>@${esc(o.recipient)}</code>`;
@@ -100,10 +105,18 @@ export function createBot(db: Db, config: Config): BotHandle {
       !o.fix_waiting && o.fix_count > 0 ? `✏️ Данные исправлены покупателем (${o.fix_count}×)` : '',
       o.ingame_handoff && ['paid', 'processing'].includes(o.status)
         ? (o.ready_at ? `🎮 <b>Покупатель в игре и готов</b> · ${dushanbeTime(o.ready_at)}${o.ready_count > 1 ? ` (нажал ${o.ready_count}×)` : ''}` : '🎮 Ждём, когда покупатель зайдёт в игру и нажмёт «Готов»') : '',
+      autoLine(job),
       o.delivery ? `Выдано: <tg-spoiler>${esc(o.delivery)}</tg-spoiler>` : '',
       o.delivery_mode === 'code' && ['paid', 'processing'].includes(o.status) ? '\n<i>Чтобы выдать код, ответьте на это сообщение текстом кода.</i>' : '',
     ].filter(Boolean).join('\n');
     const keyboard = new InlineKeyboard();
+    if (job && ['paid', 'processing'].includes(o.status)) {
+      if (job.status === 'quoted') keyboard.text(`⚡ Оплатить ${fmtTon(job.ton_nano)}`, `ap:${o.id}`).row();
+      if (job.status === 'failed') keyboard.text('⚡ Оплатить снова', `ap:${o.id}`).text('🔄 Новая цена', `ar:${o.id}`).row();
+      if (job.status === 'quoted' || job.status === 'failed') keyboard.text('✋ Выдам вручную', `am:${o.id}`).row();
+      if (job.status === 'manual') keyboard.text('🔄 Попробовать Fragment', `ar:${o.id}`).row();
+    } else if (auto && !job && (o.kind === 'stars' || o.kind === 'premium') && ['paid', 'processing'].includes(o.status)) keyboard.text('⚡ Fragment: узнать цену', `ar:${o.id}`).row();
+    if (inFlight) return { o, text, keyboard: new InlineKeyboard().text('🔄 Обновить', `ob:${o.id}`) };
     if (o.status === 'paid') keyboard.text('🔵 Взял в работу', `op:${o.id}`).row();
     if (isLogin(o.input_type) && ['paid', 'processing'].includes(o.status) && !o.fix_waiting) keyboard.text(o.code_requested_at ? '🔑 Запросить код ещё раз' : '🔑 Запросить код', `rc:${o.id}`).row();
     if (['paid', 'processing'].includes(o.status) && (o.kind !== 'product' || (o.input_type && o.input_type !== 'none'))) keyboard.text(o.fix_waiting ? '⏳ Ждём новые данные…' : '✏️ Данные неверные', `rf:${o.id}`).row();
@@ -118,6 +131,22 @@ export function createBot(db: Db, config: Config): BotHandle {
       keyboard.text('❌ Отменить', `oc:${o.id}`);
     }
     return { o, text, keyboard: ['paid', 'processing'].includes(o.status) ? keyboard : undefined };
+  }
+
+  function autoLine(job: Awaited<ReturnType<typeof autoJob>>) {
+    if (!job) return '';
+    const name = job.recipient_name ? ` · ${esc(job.recipient_name)}` : '';
+    const err = esc(job.error || '');
+    switch (job.status) {
+      case 'quoting': return '⚡ Fragment: узнаём цену…';
+      case 'quoted': return `⚡ <b>Fragment: ${fmtTon(job.ton_nano)}</b> ≈ ${tjs(job.cost_dirams)} · прибыль ${tjs(job.profit_dirams)}${name}\n<i>Нажмите «Оплатить» — бот сам купит и закроет заказ.</i>`;
+      case 'paying': return '⏳ Fragment: оплачиваем…';
+      case 'sent': return `⏳ Fragment: ${fmtTon(job.ton_nano)} отправлено, ждём подтверждения сети (до минуты)`;
+      case 'confirmed': return `✅ Fragment: оплачено ${fmtTon(job.ton_nano)}${job.tx_hash ? ` · <a href="https://tonviewer.com/transaction/${esc(job.tx_hash)}">tx</a>` : ''}`;
+      case 'failed': return `⚠️ Fragment: ${err}`;
+      case 'unknown': return `❓ <b>Fragment: ${err}</b>`;
+      default: return `✋ Fragment: ${err || 'вручную'}`;
+    }
   }
 
   /** Обновить карточку у всех админов (после решения одного из них). */
@@ -594,7 +623,7 @@ export function createBot(db: Db, config: Config): BotHandle {
     if (!isAdmin(ctx)) return ctx.answerCallbackQuery({ text: 'Нет доступа', show_alert: true });
     const [action, id, code] = ctx.callbackQuery.data.split(':');
     const adminId = String(ctx.from.id);
-    const names: Record<string, string> = { rc: 'Запросил код входа', rf: 'Запросил исправить данные', rx: 'Запросил исправить данные', ta: 'Зачислил чек', tr: 'Отклонить чек', tx: 'Отклонил чек', op: 'Взял заказ', od: 'Выполнил заказ', oc: 'Отменить заказ', ox: 'Отменил заказ' };
+    const names: Record<string, string> = { rc: 'Запросил код входа', rf: 'Запросил исправить данные', rx: 'Запросил исправить данные', ta: 'Зачислил чек', tr: 'Отклонить чек', tx: 'Отклонил чек', op: 'Взял заказ', od: 'Выполнил заказ', oc: 'Отменить заказ', ox: 'Отменил заказ', ap: 'Оплатил Fragment', am: 'Fragment → вручную', ar: 'Fragment: новая цена' };
     if (names[action]) void db.query("INSERT INTO admin_log (admin_id, source, action, target, details) VALUES ($1,'bot',$2,$3,$4)",
       [adminId, `bot ${names[action]}`, String(id ?? ''), { reason: code ?? '' }]).catch(() => {});
     try {
@@ -648,6 +677,19 @@ export function createBot(db: Db, config: Config): BotHandle {
         kb.text('↩️ Назад', `ob:${id}`);
         await ctx.editMessageReplyMarkup({ reply_markup: kb });
         await ctx.answerCallbackQuery();
+      } else if ((action === 'ap' || action === 'am' || action === 'ar') && auto) {
+        const orderId = Number(id);
+        if (action === 'ap') {
+          await ctx.answerCallbackQuery({ text: 'Оплачиваю в Fragment…' });
+          const r = await auto.pay(orderId, adminId);
+          if (r && r.status !== 'sent') await ctx.reply(`Заказ №${orderId}: ${esc(r.error)}`, { parse_mode: 'HTML' }).catch(() => {});
+        } else if (action === 'am') {
+          await auto.toManual(orderId);
+          await ctx.answerCallbackQuery({ text: 'Ок, выдаёте вручную' });
+        } else {
+          await ctx.answerCallbackQuery({ text: 'Спрашиваю цену у Fragment…' });
+          await auto.retry(orderId);
+        }
       } else if (action === 'ob') {
         const card = await orderCard(Number(id));
         if (card) await ctx.editMessageReplyMarkup({ reply_markup: card.keyboard ?? new InlineKeyboard() });
@@ -661,7 +703,9 @@ export function createBot(db: Db, config: Config): BotHandle {
       }
     } catch (error) {
       console.error('callback failed', (error as Error).message);
-      await ctx.answerCallbackQuery({ text: error instanceof AppError ? 'Ошибка: ' + error.code : 'Ошибка, попробуйте ещё раз', show_alert: true }).catch(() => {});
+      const known: Record<string, string> = { wallet_busy: 'Предыдущий перевод ещё подтверждается — подождите минуту', job_state: 'Уже обработано, обновите карточку',
+        order_closed: 'Заказ уже закрыт', autopaid: 'Fragment уже оплачен — отмена с возвратом запрещена. Проверьте перевод.' };
+      await ctx.answerCallbackQuery({ text: error instanceof AppError ? (known[error.code] ?? 'Ошибка: ' + error.code) : 'Ошибка, попробуйте ещё раз', show_alert: true }).catch(() => {});
     }
   });
 
@@ -686,6 +730,15 @@ export function createBot(db: Db, config: Config): BotHandle {
     membership,
     avatar,
     alerts,
+    setAuto(a) { auto = a; },
+    autoHooks: () => ({
+      async changed(id) { const card = await orderCard(id); if (card) await refreshAdminCards('order', String(id), card); },
+      async orderUpdated(id) { await notifier.orderUpdated(id); },
+      async alert(text, key) {
+        if (key) { const last = alertedAt.get(key) ?? 0; if (Date.now() - last < 3_600_000) return; alertedAt.set(key, Date.now()); }
+        await Promise.all(admins.map((chat) => bot.api.sendMessage(chat, text, { parse_mode: 'HTML', reply_markup: appButton('Автовыдача', 'admin/auto') }).catch(() => {})));
+      },
+    }),
     mount(app) {
       if (useWebhook) app.post('/tg/webhook', express.json({ limit: '1mb' }), webhookCallback(bot, 'express', { secretToken: webhookSecret }));
     },
