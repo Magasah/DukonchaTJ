@@ -62,6 +62,25 @@ test('сброс нагрузки: при переполнении — 503 «з�
   } finally { server.close(); }
 });
 
+test('сброс нагрузки: одна пауза сервера при паре запросов — не повод отказывать', async () => {
+  const shed = loadShedder(300, 50);   // порог задержки 50 мс
+  const app = express();
+  app.use(shed.middleware);
+  app.get('/', (_q, r) => r.json({ ok: true }));
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise((r) => server.once('listening', r));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+  try {
+    const block = (ms: number) => { const end = Date.now() + ms; while (Date.now() < end) { /* «замерли», как при сборке мусора */ } };
+    block(400);
+    await new Promise((r) => setTimeout(r, 1100));   // замер задержки записан
+    block(400);
+    await new Promise((r) => setTimeout(r, 1100));   // и две секунды подряд «медленно»
+    const codes = (await Promise.all(Array.from({ length: 3 }, () => fetch(url)))).map((r) => r.status);
+    assert.deepEqual(codes, [200, 200, 200], 'запросов мало — пропускаем, даже если сервер подтормаживал');
+  } finally { server.close(); }
+});
+
 test('очередь тяжёлой работы и кэш', async () => {
   const run = semaphore(2, 2);
   let active = 0, peak = 0;

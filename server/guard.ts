@@ -12,15 +12,21 @@ import { AppError } from './store.ts';
 
 export type LoadShedder = { middleware(req: Request, res: Response, next: NextFunction): void; stats(): { inFlight: number; lagMs: number; shed: number } };
 
-export function loadShedder(maxInFlight = 300, maxLagMs = 250): LoadShedder {
+export function loadShedder(maxInFlight = 300, maxLagMs = 250, minBusy = 25): LoadShedder {
   const histogram = monitorEventLoopDelay({ resolution: 20 });
   histogram.enable();
-  let lagMs = 0, inFlight = 0, shed = 0;
-  // Раз в секунду: p99 задержки цикла событий за последнюю секунду.
-  setInterval(() => { lagMs = histogram.percentile(99) / 1e6; histogram.reset(); }, 1000).unref();
+  let lagMs = 0, slowSeconds = 0, inFlight = 0, shed = 0;
+  // Раз в секунду: p99 задержки цикла событий за последнюю секунду; считаем, сколько секунд подряд сервер «тормозит».
+  setInterval(() => {
+    lagMs = histogram.percentile(99) / 1e6; histogram.reset();
+    slowSeconds = lagMs > maxLagMs ? slowSeconds + 1 : 0;
+  }, 1000).unref();
   return {
     middleware(req, res, next) {
-      if (inFlight >= maxInFlight || lagMs > maxLagMs) {
+      // По задержке отказываем, только когда сервер правда завален: тормозит 2+ секунды подряд И запросов много.
+      // Одна пауза (сборщик мусора, первый запуск кода) при 2–3 запросах — не перегрузка: отказ только мешал бы людям.
+      const overloaded = slowSeconds >= 2 && inFlight >= minBusy;
+      if (inFlight >= maxInFlight || overloaded) {
         shed++;
         res.set('Retry-After', '2').status(503).json({ error: 'busy' });
         return;
