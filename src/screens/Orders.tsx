@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { fill } from '../i18n';
 import { ReviewSheet, Stars } from './Trust';
 import { date, tjs } from '../lib/format';
@@ -9,7 +9,7 @@ import { RecipientInput, emptyRecipient, recipientPayload, recipientValid, type 
 import { Battery, Button, Card, CopyButton, Empty, ErrorState, Group, Icon, Notice, Row, Screen, Skeleton, Status, Tile, errorText, useApp } from '../ui';
 
 export type Order = { id: number; kind: 'stars' | 'premium' | 'steam' | 'product'; units: number; recipient: string; title: string; price: number; fee?: number; fee_coins?: number; status: 'paid' | 'processing' | 'done' | 'cancelled'; cancel_reason: string; created_at: string; updated_at: string; icon?: string | null; delivery?: string; redeem_url?: string | null; product_id?: number | null; my_rating?: number | null; input_type?: string | null; code_needed?: boolean; code_sent?: boolean;
-  fix_needed?: boolean; fix_reason?: string; fix_deadline?: string | null; fix_sent?: boolean };
+  fix_needed?: boolean; fix_reason?: string; fix_deadline?: string | null; fix_sent?: boolean; handoff?: boolean; ready_at?: string | null };
 
 export const kindTile = (kind: Order['kind'], icon?: string | null) => kind === 'product' ? <img className="tile" src={icon || '/catalog/icons/telegram.webp'} alt="" style={{ objectFit: 'cover' }} /> : kind === 'stars' ? <Tile icon="star" tone="star" /> : kind === 'premium' ? <Tile icon="diamond" tone="premium" /> : <Tile img="/icons/steam.svg" tone="steam" />;
 
@@ -52,6 +52,7 @@ export function OrderDetail({ id }: { id: number }) {
     {o.fix_needed && <FixData order={o} done={order.reload} />}
     {o.fix_sent && !o.fix_needed && ['paid', 'processing'].includes(o.status) && !o.code_needed && <Notice icon="check">{t.fixSent}</Notice>}
     {o.code_needed && <LoginCode order={o} done={order.reload} />}
+    {o.handoff && !o.fix_needed && ['paid', 'processing'].includes(o.status) && <InGameReady order={o} done={order.reload} />}
     {!o.code_needed && !o.fix_needed && (o.input_type === 'tg_login' || o.input_type === 'tiktok_login') && ['paid', 'processing'].includes(o.status) &&
       <Notice icon="shield">{o.code_sent ? t.codeSent : t.loginWaiting}</Notice>}
     {o.delivery && <Card tight>
@@ -103,6 +104,49 @@ function FixData({ order, done }: { order: Order; done(): void }) {
     <Button busy={busy} onClick={send}>{t.fixSend}</Button>
   </Card>;
 }
+
+const READY_COOLDOWN = 5 * 60;
+
+/**
+ * Выдача прямо в игре (CPM2): покупатель заходит в игру и жмёт «Я в игре, готов» — оператор сразу получает уведомление с ID.
+ * После нажатия — «Оператор уведомлён», через 5 минут можно напомнить ещё раз (сервер не даст чаще).
+ */
+function InGameReady({ order, done }: { order: Order; done(): void }) {
+  const { t, toast } = useApp();
+  const [busy, setBusy] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+  const left = order.ready_at ? Math.max(0, READY_COOLDOWN - Math.floor((now - new Date(order.ready_at).getTime()) / 1000)) : 0;
+  useEffect(() => {
+    if (!left) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [left > 0]);   // eslint-disable-line react-hooks/exhaustive-deps
+  async function ready() {
+    setBusy(true);
+    try { await api(`/orders/${order.id}/ready`, { body: {} }); haptic.ok(); toast(t.readySent); done(); }
+    catch (error) {
+      const e = error as { code?: string; data?: { wait?: number } };
+      if (e.code === 'ready_cooldown') { toast(fill(t.readyWait, { time: clock(e.data?.wait ?? 60) }), 'error'); done(); }
+      else { haptic.error(); toast(errorText(t, error), 'error'); }
+    } finally { setBusy(false); }
+  }
+  const time = order.ready_at ? new Date(order.ready_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+  return <Card>
+    <div className="card-row" style={{ justifyContent: 'flex-start' }}>
+      <Tile icon="gamepad" tone={order.ready_at ? 'green' : 'blue'} size="lg" />
+      <div style={{ flex: 1 }}>
+        <div className="t-headline">{order.ready_at ? t.readyDoneTitle : t.readyTitle}</div>
+        <div className="t-foot">{order.ready_at ? fill(t.readyDoneText, { time }) : t.readyText}</div>
+      </div>
+    </div>
+    {!order.ready_at && <ol className="steps t-sub" style={{ margin: 0, padding: 0, listStyle: 'none', color: 'var(--text)' }}>
+      <li className="step">{t.readyStep1}</li><li className="step">{fill(t.readyStep2, { id: order.recipient })}</li><li className="step">{t.readyStep3}</li>
+    </ol>}
+    <Button variant={order.ready_at ? 'secondary' : 'primary'} busy={busy} disabled={left > 0} icon={<Icon name="gamepad" />} onClick={ready}>
+      {left > 0 ? fill(t.readyAgainIn, { time: clock(left) }) : order.ready_at ? t.readyAgain : t.readyButton}</Button>
+  </Card>;
+}
+const clock = (sec: number) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
 
 /** Код входа (товары «через вход»): оператор запросил — покупатель вводит здесь, а не в переписке. */
 function LoginCode({ order, done }: { order: Order; done(): void }) {

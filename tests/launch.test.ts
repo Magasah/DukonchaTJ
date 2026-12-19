@@ -3,7 +3,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { ADMIN, setup, uniqueReceipt } from './helpers.ts';
 import { formatBroadcast, nextRecipients } from '../server/broadcast.ts';
-import { dailyReportText, dushanbeDate, expireDrafts, remind } from '../server/jobs.ts';
+import { dailyReportText, dushanbeDate, expireDrafts, nudgeDrafts, remind } from '../server/jobs.ts';
 
 let h: Awaited<ReturnType<typeof setup>>;
 before(async () => { h = await setup({ ADMIN_2FA: 'optional' }); });
@@ -51,7 +51,7 @@ test('черновик пополнения закрывается через 12
   assert.equal((await u(`/topups/${t.id}/receipt`, 'POST', await uniqueReceipt(), 'image/png')).status, 200);
 
   const calls: string[] = [];
-  const alerts = { remindTopup: async (id: string, m: number) => { calls.push(`t:${id === t.id}:${m}`); }, remindOrder: async () => {}, dailyReport: async () => {}, backup: async () => {}, leaderPrizes: async () => {}, ordersCancelled: async () => {} };
+  const alerts = { nudgeTopup: async () => {}, remindTopup: async (id: string, m: number) => { calls.push(`t:${id === t.id}:${m}`); }, remindOrder: async () => {}, dailyReport: async () => {}, backup: async () => {}, leaderPrizes: async () => {}, ordersCancelled: async () => {} };
   await remind(h.db, alerts);
   assert.deepEqual(calls, [], 'свежий чек — не напоминаем');
   await h.db.query("UPDATE topups SET submitted_at = now() - interval '20 minutes' WHERE id=$1", [t.id]);
@@ -63,6 +63,64 @@ test('черновик пополнения закрывается через 12
   await h.db.query("UPDATE topups SET submitted_at = now() - interval '10 hours' WHERE id=$1", [t.id]);
   await remind(h.db, alerts);
   assert.deepEqual(calls, ['t:true:15', 't:true:60'], 'второе на часе, третьего нет');
+});
+
+test('брошенное пополнение: одно напоминание покупателю, только днём, не тем, кто заблокировал бота', async () => {
+  const sent: string[] = [];
+  const alerts = { nudgeTopup: async (userId: string, amount: number) => { sent.push(`${userId}:${amount}`); } , remindTopup: async () => {}, remindOrder: async () => {}, dailyReport: async () => {}, backup: async () => {}, leaderPrizes: async () => {}, ordersCancelled: async () => {} };
+  const a = await h.login('7020'), b = await h.login('7021'), c = await h.login('7022');
+  const da = (await a('/topups', 'POST', { amount: 25000, methodId: 'alif', requestKey: h.key() })).body;
+  const db_ = (await b('/topups', 'POST', { amount: 3000, methodId: 'alif', requestKey: h.key() })).body;
+  const dc = (await c('/topups', 'POST', { amount: 4000, methodId: 'alif', requestKey: h.key() })).body;
+  await h.db.query("UPDATE topups SET created_at = now() - interval '50 minutes' WHERE id = ANY($1)", [[da.id, db_.id, dc.id]]);
+  await h.db.query("UPDATE users SET bot_blocked = true WHERE id = '7021'");                        // заблокировал бота
+  assert.equal((await c(`/topups/${dc.id}/receipt`, 'POST', await uniqueReceipt(), 'image/png')).status, 200);   // чек уже загрузил
+
+  assert.equal(await nudgeDrafts(h.db, alerts, 23), 0, 'ночью не пишем');
+  assert.equal(sent.length, 0);
+  await nudgeDrafts(h.db, alerts, 12);
+  await nudgeDrafts(h.db, alerts, 12);
+  assert.deepEqual(sent.filter((x) => /^702[012]:/.test(x)), ['7020:25000'], 'один раз и только тому, кто не загрузил чек и не блокировал бота');
+
+  const fresh = await h.login('7023');
+  const df = (await fresh('/topups', 'POST', { amount: 1000, methodId: 'alif', requestKey: h.key() })).body;
+  await nudgeDrafts(h.db, alerts, 12);
+  assert.ok(!sent.some((x) => x.startsWith('7023:')), 'свежая заявка (меньше 45 минут) — ещё рано');
+  await h.db.query("UPDATE topups SET created_at = now() - interval '11 hours 30 minutes' WHERE id=$1", [df.id]);
+  await nudgeDrafts(h.db, alerts, 12);
+  assert.ok(!sent.some((x) => x.startsWith('7023:')), 'почти закрытая заявка — уже поздно');
+});
+
+test('«Я в игре, готов»: только свой открытый заказ с выдачей в игре, не чаще раза в 5 минут', async () => {
+  const admin = await h.login(ADMIN);
+  const buyer = await h.login('7030'), other = await h.login('7031');
+  const tv = (await buyer('/config')).body.termsVersion;
+  await buyer('/me/terms', 'POST', { version: tv, adult: true });
+  const id = (await buyer('/topups', 'POST', { amount: 100000, methodId: 'alif', requestKey: h.key() })).body.id;
+  await buyer(`/topups/${id}/receipt`, 'POST', await uniqueReceipt(), 'image/png');
+  await admin(`/admin/topups/${id}/review`, 'POST', { decision: 'approved' });
+  const shop = (await buyer('/shop')).body;
+  const car = shop.products.find((p: { category_id: string; price: number }) => p.category_id === 'cpm2' && p.price);
+  assert.ok(car, 'есть машина CPM2');
+  const created = await buyer('/orders', 'POST', { kind: 'product', productId: car.id, recipient: '12345678', expectedPrice: car.price, requestKey: h.key() });
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  const orderId = created.body.order.id;
+  assert.equal((await buyer(`/orders/${orderId}`)).body.handoff, true);
+
+  assert.equal((await other(`/orders/${orderId}/ready`, 'POST', {})).status, 404, 'чужой заказ — не найден');
+  h.events.length = 0;
+  const [r1, r2] = await Promise.all([buyer(`/orders/${orderId}/ready`, 'POST', {}), buyer(`/orders/${orderId}/ready`, 'POST', {})]);
+  assert.deepEqual([r1.status, r2.status].sort(), [200, 429], 'два одновременных нажатия — одно уведомление');
+  assert.deepEqual(h.events.filter((e) => e.startsWith('ready:')), [`ready:${orderId}`]);
+  const again = await buyer(`/orders/${orderId}/ready`, 'POST', {});
+  assert.equal(again.status, 429);
+  assert.ok(again.body.wait > 0 && again.body.wait <= 300);
+  await h.db.query("UPDATE orders SET ready_at = now() - interval '6 minutes' WHERE id=$1", [orderId]);
+  assert.equal((await buyer(`/orders/${orderId}/ready`, 'POST', {})).status, 200, 'через 5 минут можно напомнить снова');
+  assert.equal((await h.db.query('SELECT ready_count FROM orders WHERE id=$1', [orderId])).rows[0].ready_count, 2);
+
+  await admin(`/admin/orders/${orderId}/status`, 'POST', { status: 'done' });
+  assert.equal((await buyer(`/orders/${orderId}/ready`, 'POST', {})).status, 409, 'выполненный заказ — кнопки нет');
 });
 
 test('отчёт за день и health-check', async () => {

@@ -188,7 +188,8 @@ const orderFields = `id, kind, units, recipient, title, price, coins, fee, fee_c
   (code_submitted_at IS NOT NULL) AS code_sent,
   (fix_requested_at IS NOT NULL AND fix_submitted_at IS NULL AND status IN ('paid','processing')) AS fix_needed, fix_reason,
   CASE WHEN fix_requested_at IS NOT NULL AND fix_submitted_at IS NULL THEN fix_requested_at + interval '24 hours' END AS fix_deadline,
-  (fix_submitted_at IS NOT NULL AND fix_submitted_at >= COALESCE(fix_requested_at, fix_submitted_at)) AS fix_sent`;
+  (fix_submitted_at IS NOT NULL AND fix_submitted_at >= COALESCE(fix_requested_at, fix_submitted_at)) AS fix_sent,
+  (SELECT ingame_handoff FROM categories c WHERE c.id = orders.category_id) AS handoff, ready_at`;
 const titles: Record<Kind, (n: number) => string> = {
   stars: (n) => `${n.toLocaleString('ru-RU')} Telegram Stars`,
   premium: (n) => `Telegram Premium · ${n} мес.`,
@@ -407,6 +408,29 @@ async function orderInput(q: Db | Tx, orderId: number) {
 }
 
 /** Оператор: «данные неверные — пришлите заново». Пароль и код стираются сразу (они уже не нужны). */
+/** Сколько ждать между нажатиями «Я в игре, готов», секунд. */
+export const READY_COOLDOWN = 5 * 60;
+
+/**
+ * Покупатель в игре и готов принять товар (выдача в игре, CPM2). Только своё открытое заказ-с-выдачей-в-игре,
+ * не чаще раза в 5 минут — чтобы не завалить оператора уведомлениями.
+ */
+export async function markOrderReady(db: Db, userId: string, orderId: number) {
+  const { rows: [o] } = await db.query(
+    `SELECT o.status, o.ready_at, c.ingame_handoff, (o.fix_requested_at IS NOT NULL AND o.fix_submitted_at IS NULL) AS fix_waiting,
+            GREATEST(0, ${READY_COOLDOWN} - EXTRACT(EPOCH FROM now() - o.ready_at))::int AS wait
+       FROM orders o LEFT JOIN categories c ON c.id = o.category_id WHERE o.id=$1 AND o.user_id=$2`, [orderId, userId]);
+  if (!o) throw new AppError(404, 'missing');
+  if (!o.ingame_handoff || !['paid', 'processing'].includes(o.status) || o.fix_waiting) throw new AppError(409, 'not_ready_state');
+  if (o.ready_at && o.wait > 0) throw new AppError(429, 'ready_cooldown', { wait: o.wait });
+  // Условие в UPDATE ещё раз проверяет паузу: два одновременных нажатия дадут одно уведомление.
+  const { rows: [r] } = await db.query(
+    `UPDATE orders SET ready_at = now(), ready_count = ready_count + 1
+      WHERE id=$1 AND (ready_at IS NULL OR ready_at < now() - make_interval(secs => ${READY_COOLDOWN})) RETURNING ready_at`, [orderId]);
+  if (!r) throw new AppError(429, 'ready_cooldown', { wait: READY_COOLDOWN });
+  return r.ready_at as Date;
+}
+
 export async function requestOrderFix(db: Db, orderId: number, adminId: string, reason: unknown) {
   const text = typeof reason === 'string' ? reason.trim().slice(0, 200) : '';
   if (!text) throw new AppError(400, 'reason');

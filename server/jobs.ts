@@ -1,6 +1,6 @@
 /**
  * Фоновые задачи (раз в минуту):
- *  - брошенные черновики пополнения закрываются через 12 часов — покупатель может открыть новую заявку;
+ *  - брошенные черновики пополнения: через 45 мин — одно напоминание покупателю, через 12 часов — закрываются;
  *  - напоминания админу: чек ждёт 15 мин и 1 час, заказ не выполнен 30 мин и 3 часа;
  *  - отчёт за день в 23:00 по Душанбе;
  *  - данные входа (пароли, коды) у заказов старше 48 часов стираются.
@@ -14,6 +14,7 @@ import { cancelStaleFixes, wipeOldLogins } from './store.ts';
 import { purgeOld } from './retention.ts';
 
 export type AdminAlerts = {
+  nudgeTopup(userId: string, amount: number, method: string): Promise<void>;   // покупателю: заявка без чека
   remindTopup(topupId: string, minutes: number): Promise<void>;
   remindOrder(orderId: number, minutes: number): Promise<void>;
   dailyReport(text: string): Promise<void>;
@@ -29,6 +30,24 @@ export const dushanbeHour = (now = Date.now()) => new Date(now + DUSHANBE_OFFSET
 export async function expireDrafts(db: Db) {
   const { rowCount } = await db.query("UPDATE topups SET status='expired' WHERE status='draft' AND created_at < now() - interval '12 hours'");
   return rowCount ?? 0;
+}
+
+/**
+ * Брошенное пополнение: заявку создали 45+ минут назад, чек не загружен — одно мягкое напоминание покупателю.
+ * Только днём по Душанбе (9:00–22:00), не тем, кто заблокировал бота, и не позже, чем заявка сама закроется (12 ч).
+ * Отметка ставится до отправки: даже при сбое или двух серверах человек получит не больше одного сообщения.
+ */
+export async function nudgeDrafts(db: Db, alerts: AdminAlerts, hour = dushanbeHour()) {
+  if (hour < 9 || hour >= 22) return 0;
+  const { rows } = await db.query(
+    `UPDATE topups t SET nudged_at = now()
+      WHERE t.id IN (SELECT d.id FROM topups d JOIN users u ON u.id = d.user_id
+                      WHERE d.status = 'draft' AND d.nudged_at IS NULL AND NOT u.bot_blocked
+                        AND d.created_at < now() - interval '45 minutes' AND d.created_at > now() - interval '11 hours'
+                      ORDER BY d.created_at LIMIT 50)
+      RETURNING t.user_id, t.pay_amount, t.method_name`);
+  for (const r of rows) await alerts.nudgeTopup(r.user_id, r.pay_amount, r.method_name).catch(() => {});
+  return rows.length;
 }
 
 /** Зависшие чеки и заказы → напоминание (не больше двух на каждый). Возвращает, сколько напомнили. */
@@ -89,6 +108,7 @@ export function startJobs(db: Db, alerts: AdminAlerts | null, log: (m: string) =
     if (new Date().getMinutes() === 17) await run('retention', async () => { for (let i = 0; i < 10; i++) { const r = await purgeOld(db); if (!r.receipts && !r.photos && !r.chats) break; } });   // раз в час: сгорание танга после долгой неактивности
     if (!alerts) return;
     await run('remind', () => remind(db, alerts));
+    await run('nudge-drafts', () => nudgeDrafts(db, alerts));
     await run('daily', async () => {
       if (dushanbeHour() < 23) return;
       const today = dushanbeDate();

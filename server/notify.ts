@@ -17,6 +17,7 @@ export type Notifier = {
   serverError(text: string): Promise<void>;                                       // админу: сбой на сервере
   codeRequested(orderId: number): Promise<void>;                                  // покупателю: введите код входа
   codeSubmitted(orderId: number, code: string): Promise<void>;                    // админу: код пришёл (сообщение само удалится)
+  orderReady(orderId: number): Promise<void>;                                     // админу: покупатель в игре и готов принять
 };
 
 export const logNotifier: Notifier = {
@@ -37,6 +38,7 @@ export const logNotifier: Notifier = {
   async serverError(text) { console.error('[notify] server error', text); },
   async codeRequested(id) { console.log('[notify] code requested for order', id); },
   async codeSubmitted(id) { console.log('[notify] code submitted for order', id); },   // сам код в лог не пишем
+  async orderReady(id) { console.log('[notify] buyer ready in game, order', id); },
 };
 
 /** Уведомление не должно ломать операцию с деньгами: ошибки только логируем. */

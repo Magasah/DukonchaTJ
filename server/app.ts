@@ -18,7 +18,7 @@ import { audienceSize, createBroadcast, listBroadcasts, stopBroadcast, validate 
 import { safe, type Notifier } from './notify.ts';
 import { catalog, quote, validatePricing, type Kind } from './pricing.ts';
 import {
-  AppError, adjustBalance, requestLoginCode, requestOrderFix, submitOrderFix, revealLogin, submitLoginCode, appLink, attachReceipt, balance, cancelDraft, createOrder, createTopup, getPricing, history, methods,
+  AppError, adjustBalance, requestLoginCode, requestOrderFix, submitOrderFix, markOrderReady, revealLogin, submitLoginCode, appLink, attachReceipt, balance, cancelDraft, createOrder, createTopup, getPricing, history, methods,
   openTopup, orderFields, reviewTopup, savePricing, setOrderStatus, upsertUser, userOrders, userTopups,
 } from './store.ts';
 import {
@@ -336,6 +336,12 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
     safe(notifier.fixSubmitted(id));
     res.json({ ok: true });
   }));
+  app.post('/api/orders/:id/ready', route(async (req, res) => {
+    const id = intId(req);
+    const readyAt = await markOrderReady(db, req.userId, id);
+    safe(notifier.orderReady(id));
+    res.json({ ok: true, ready_at: readyAt });
+  }));
   app.post('/api/orders/:id/review/skip', route(async (req, res) => { await skipReview(db, req.userId, intId(req)); res.json({ ok: true }); }));
   app.get('/api/reviews', route(async (req, res) => {
     const category = typeof req.query.category === 'string' && /^[a-z0-9-]{2,32}$/.test(req.query.category) ? req.query.category : undefined;
@@ -535,7 +541,7 @@ export function createApp(db: Db, config: Config, notifier: Notifier, options: A
       db.query(`SELECT o.id, o.kind, o.units, o.recipient, o.title, o.price, o.cost, o.profit, o.status, o.cancel_reason, o.delivery, o.created_at, o.user_id, u.username, u.first_name, u.lang,
                   c.icon, c.delivery AS delivery_mode, c.input_label, c.input_type,
                   (o.secret_box IS NOT NULL) AS has_secret, o.code_requested_at, o.code_submitted_at, (o.code_box IS NOT NULL) AS has_code, o.secret_wiped_at,
-                  o.fix_requested_at, o.fix_submitted_at, o.fix_reason, o.fix_count
+                  o.fix_requested_at, o.fix_submitted_at, o.fix_reason, o.fix_count, o.ready_at, c.ingame_handoff
                 FROM orders o JOIN users u ON u.id=o.user_id LEFT JOIN categories c ON c.id=o.category_id ORDER BY (o.status IN ('paid','processing')) DESC, o.id DESC LIMIT 80`),
       db.query(`SELECT
                   (SELECT COUNT(*)::int FROM users) AS users,

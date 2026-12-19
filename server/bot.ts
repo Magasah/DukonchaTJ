@@ -77,7 +77,7 @@ export function createBot(db: Db, config: Config): BotHandle {
 
   const isLogin = (t: string | null) => t === 'tg_login' || t === 'tiktok_login';
   async function orderCard(id: number) {
-    const o = (await db.query(`SELECT o.*, u.first_name, u.username, c.input_label, c.input_type, c.delivery AS delivery_mode,
+    const o = (await db.query(`SELECT o.*, u.first_name, u.username, c.input_label, c.input_type, c.delivery AS delivery_mode, c.ingame_handoff,
       (o.fix_requested_at IS NOT NULL AND o.fix_submitted_at IS NULL) AS fix_waiting
       FROM orders o JOIN users u ON u.id=o.user_id LEFT JOIN categories c ON c.id=o.category_id WHERE o.id=$1`, [id])).rows[0];
     if (!o) return null;
@@ -98,6 +98,8 @@ export function createBot(db: Db, config: Config): BotHandle {
       o.cancel_reason ? `Причина: ${esc(o.cancel_reason)}` : '',
       o.fix_waiting ? `✏️ <b>Ждём новые данные</b> от покупателя (${esc(reasonText('ru', o.fix_reason))}) — отмена через 24 ч без ответа` : '',
       !o.fix_waiting && o.fix_count > 0 ? `✏️ Данные исправлены покупателем (${o.fix_count}×)` : '',
+      o.ingame_handoff && ['paid', 'processing'].includes(o.status)
+        ? (o.ready_at ? `🎮 <b>Покупатель в игре и готов</b> · ${dushanbeTime(o.ready_at)}${o.ready_count > 1 ? ` (нажал ${o.ready_count}×)` : ''}` : '🎮 Ждём, когда покупатель зайдёт в игру и нажмёт «Готов»') : '',
       o.delivery ? `Выдано: <tg-spoiler>${esc(o.delivery)}</tg-spoiler>` : '',
       o.delivery_mode === 'code' && ['paid', 'processing'].includes(o.status) ? '\n<i>Чтобы выдать код, ответьте на это сообщение текстом кода.</i>' : '',
     ].filter(Boolean).join('\n');
@@ -156,6 +158,9 @@ export function createBot(db: Db, config: Config): BotHandle {
     }
   }
 
+  /** Время по Душанбе для карточек админа: «14:05». */
+  const dushanbeTime = (d: Date | string) => new Date(new Date(d).getTime() + 5 * 3600_000).toISOString().slice(11, 16);
+
   /* ---------- уведомления ---------- */
   const notifier: Notifier = {
     async topupSubmitted(id) {
@@ -188,7 +193,7 @@ export function createBot(db: Db, config: Config): BotHandle {
         const sent = await bot.api.sendMessage(chat, card.text, { parse_mode: 'HTML', reply_markup: card.keyboard });
         await remember('order', String(id), chat, sent.message_id, false);
       }));
-      await tellUser(card.o.user_id, (l) => bt(l, 'orderCreated', { id: card.o.id, title: esc(card.o.title) }), `order/${card.o.id}`);
+      await tellUser(card.o.user_id, (l) => bt(l, card.o.ingame_handoff ? 'orderCreatedHandoff' : 'orderCreated', { id: card.o.id, title: esc(card.o.title) }), `order/${card.o.id}`);
     },
     async supportMessage(ticketId, text) {
       const t = (await db.query('SELECT t.user_id, u.first_name, u.username FROM support_tickets t JOIN users u ON u.id=t.user_id WHERE t.id=$1', [ticketId])).rows[0];
@@ -252,6 +257,18 @@ export function createBot(db: Db, config: Config): BotHandle {
         const sent = await bot.api.sendMessage(chat, text, { parse_mode: 'HTML', reply_markup: appButton('Открыть заказы', 'admin/orders') }).catch(() => null);
         if (sent) setTimeout(() => { void bot.api.deleteMessage(chat, sent.message_id).catch(() => {}); }, 10 * 60_000).unref();
       }));
+      const card = await orderCard(id);
+      if (card) await refreshAdminCards('order', String(id), card);
+    },
+    async orderReady(id) {
+      const o = (await db.query(`SELECT o.title, o.recipient, o.ready_count, c.input_label, u.first_name, u.username
+        FROM orders o JOIN users u ON u.id=o.user_id LEFT JOIN categories c ON c.id=o.category_id WHERE o.id=$1`, [id])).rows[0];
+      if (!o) return;
+      const text = [`🎮 <b>Покупатель в игре · заказ №${id}</b>${o.ready_count > 1 ? ` · напоминает ${o.ready_count}-й раз` : ''}`,
+        `${esc(o.title)} · ${who(o)}`, '',
+        `${esc(o.input_label || 'ID игрока')}: <code>${esc(o.recipient)}</code>`,
+        '', 'Можно передавать — покупатель ждёт в игре.'].join('\n');
+      await Promise.all(admins.map((chat) => bot.api.sendMessage(chat, text, { parse_mode: 'HTML', reply_markup: appButton('Открыть заказ', 'admin/orders') }).catch(() => {})));
       const card = await orderCard(id);
       if (card) await refreshAdminCards('order', String(id), card);
     },
@@ -330,6 +347,9 @@ export function createBot(db: Db, config: Config): BotHandle {
 
   /* ---------- напоминания и отчёт админу ---------- */
   const alerts: AdminAlerts = {
+    async nudgeTopup(userId, amount, method) {
+      await tellUser(userId, (l) => bt(l, 'topupNudge', { amount: tjs(amount), method: esc(method) }), 'wallet');
+    },
     async remindTopup(id, minutes) {
       const t = (await db.query('SELECT t.pay_amount, t.method_name, u.first_name, u.username, t.user_id FROM topups t JOIN users u ON u.id=t.user_id WHERE t.id=$1', [id])).rows[0];
       if (!t) return;
