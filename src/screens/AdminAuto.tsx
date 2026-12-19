@@ -55,7 +55,10 @@ export function AutoAdmin() {
   }
   async function checkLogin() {
     setBusy('login');
-    try { const r = await api<{ ok: boolean; error?: string }>('/admin/auto/check', { body: {} }); toast(r.ok ? 'Вход в Fragment работает' : r.error ?? 'Ошибка', r.ok ? undefined : 'error'); }
+    try {
+      const r = await api<{ ok: boolean; error?: string; telegram?: boolean; wallet?: boolean; relogged?: boolean }>('/admin/auto/check', { body: {} });
+      toast(r.ok ? `Вход работает · кошелёк ${r.wallet ? '✓' : '✗'} · Telegram ${r.telegram ? '✓' : '✗'}${r.relogged ? ' · бот вошёл заново сам' : ''}` : r.error ?? 'Ошибка', r.ok ? undefined : 'error');
+    }
     catch (error) { toast(errorText(t, error), 'error'); } finally { setBusy(''); }
   }
 

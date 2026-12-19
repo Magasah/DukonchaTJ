@@ -124,7 +124,8 @@ export function createAutoDelivery(db: Db, deps: AutoDeps) {
 
   function explain(error: unknown) {
     if (error instanceof FragmentError) {
-      if (error.code === 'login') { safe(hooks.alert('⚠️ Fragment: вход устарел. Обновите FRAGMENT_COOKIES в Railway → Variables.', 'login')); return 'Вход в Fragment устарел'; }
+      if (error.code === 'telegram') { safe(hooks.alert('⚠️ Fragment: бот сам вошёл кошельком, но Fragment просит ещё вход Telegram. Обновите FRAGMENT_COOKIES один раз (Cookie-Editor → Export → Header String).', 'telegram')); return 'Нужен вход Telegram на Fragment'; }
+      if (error.code === 'login' || error.code === 'blocked') { safe(hooks.alert(`⚠️ Fragment: ${error.message}. Бот пробовал войти заново сам — не вышло. Подробности в Админке → Автовыдача → «Проверить вход».`, 'login')); return error.message; }
       if (error.code === 'recipient') return 'Fragment не нашёл получателя — проверьте username';
       return error.message.slice(0, 300);
     }
@@ -343,7 +344,7 @@ export function createAutoDelivery(db: Db, deps: AutoDeps) {
   }
 
   async function checkLogin() {
-    try { await fragment.check(); return { ok: true as const }; }
+    try { const r = await fragment.check(); return { ok: true as const, ...r }; }
     catch (error) { return { ok: false as const, error: explain(error) }; }
   }
 

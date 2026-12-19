@@ -22,7 +22,7 @@ function fakeWorld() {
   };
   const now = () => Date.now() + world.offset;
   const fragment: FragmentClient = {
-    async check() {},
+    async check() { return { telegram: true, wallet: true, relogged: false }; },
     async quote(_kind, username, units): Promise<Quote> {
       world.quotes++;
       if (world.quoteError) throw world.quoteError;
@@ -45,6 +45,7 @@ function fakeWorld() {
     },
     async findTransfer(dest, tonNano, payload) { return world.chain.find((t) => t.dest === dest && t.tonNano === tonNano && t.payload === payload)?.hash ?? null; },
     account() { return { address: '0:00', chain: '-239', walletStateInit: '', publicKey: '' }; },
+    tonProof() { return ''; },
   };
   const hooks: AutoHooks = {
     async changed(id) { world.changed.push(id); },
@@ -120,11 +121,11 @@ test('в минус не продаём: дорогой Fragment → вручн�
 
 test('Fragment не нашёл получателя / вход устарел → вручную + тревога админу', async () => {
   const { world, auto } = fakeWorld();
-  world.quoteError = new FragmentError('login', 'session expired');
+  world.quoteError = new FragmentError('telegram', 'Нужен вход Telegram');
   const o = await order();
   await auto.onOrder(o.id);
   assert.equal((await job(o.id)).status, 'manual');
-  assert.ok(world.alerts.some((a) => a.includes('FRAGMENT_COOKIES')));
+  assert.ok(world.alerts.some((a) => a.includes('FRAGMENT_COOKIES')), 'просим cookies только когда бот не смог войти сам');
   world.quoteError = null;
   await auto.retry(o.id);
   assert.equal((await job(o.id)).status, 'quoted', '«Ещё раз» после входа работает');
